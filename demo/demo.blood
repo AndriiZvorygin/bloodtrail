@@ -7,7 +7,7 @@ const MB: u64 = 1048576
 const CAST: [(str, u64, u64, u64, u64, u64); 11] = [
     ("Browser", 3900, 41, 23, 14, 7), ("Video Editor", 2100, 96, 4, 1, 2), ("Chat", 1150, 22, 6, 5, 7), ("Code Editor", 980, 17, 11, 3, 5),
     ("Music", 620, 9, 5, 6, 3), ("Game Launcher", 540, 12, 7, 4, 7), ("Cloud Sync", 310, 5, 3, 2, 7), ("Mail", 260, 2, 2, 2, 6),
-    ("Notes", 190, 1, 1, 0, 4), ("BLOOD TRAIL", 130, 0, 1, 0, 0), ("Screenshot Tool", 85, 0, 1, 1, 7),
+    ("Notes", 190, 1, 1, 0, 4), ("BLOOD TRAIL", 87, 0, 1, 0, 0), ("Screenshot Tool", 85, 0, 1, 1, 7),
 ]
 
 fn wave(i: u64, beat: u64, span: u64) -> u64 { ((i * 37 + beat * 53 + i * beat * 11) % 100) * span / 100 }
@@ -120,7 +120,7 @@ pub fn main() -> u8 {
         s.startup = starters()
         s.junk = rubbish(0)
         s.junk_on = true
-        s.self_mem = .Some(130 * MB)
+        s.self_mem = .Some(87 * MB)
         let w = ui.Scene.open<Msg>(1024, 1920.0, 1200.0)
         let ev: buf<ui.engine.HostEvent> = std.buf.filled<ui.engine.HostEvent>(16, ui.engine.HostEvent { kind: 0, mods: 0, a: 0, b: 0, t_ns: 0 })
         let type_ = ui.OutlineText { advance: 8.5 }
