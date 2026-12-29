@@ -46,7 +46,7 @@ Download the file for your system from [Releases](../../releases).
 | Download | 1.8 MB | 1.9 MB | the same file |
 | Its own memory | 87 MB | 47 MB | 42 to 52 MB |
 
-With the window open and idle on Windows, it used 0.00% CPU over 5 seconds. Memory is private memory on Windows and the footprint on Mac. The Mac figures come from GitHub's test machines.
+On Windows the very first launch takes about 98 MB, later ones 87 MB. With the window open and idle, it used between 0 and 1% of one CPU core. Memory is private memory on Windows and the footprint on Mac. The Mac figures come from GitHub's test machines.
 
 ## What it can't see
 
