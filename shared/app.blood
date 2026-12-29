@@ -748,8 +748,8 @@ fn tasks_page(s: State, mut v: ui.View<Msg>, mut n: u64, g: Sheet) {
     if s.snap.procs is .Some(all) { mono(mut v, mut n, g, x, 168.0, 13.0, dim(), "${all - std.num.min(mine, all)} more are ${bloodtrail.sys.OTHER}") }
 
     let t = totals(s)
-    figure(mut v, mut n, g, 820.0, 98.0, "MEMORY IN USE", if s.snap.mem_used is .Some(q) { bloodtrail.model.bytes_text(q) } else { "unknown" }, bone())
-    figure(mut v, mut n, g, 990.0, 98.0, "CPU", if s.snap.cpu_total is .Some(q) { bloodtrail.model.pct_text(bloodtrail.model.permille(s.snap.cpu_busy.unwrap_or(0), q)) } else { "unknown" }, bone())
+    figure(mut v, mut n, g, 795.0, 98.0, "MEMORY IN USE", if s.snap.mem_used is .Some(q) { bloodtrail.model.bytes_text(q) } else { "unknown" }, bone())
+    figure(mut v, mut n, g, 955.0, 98.0, "CPU", if s.snap.cpu_total is .Some(q) { bloodtrail.model.pct_text(bloodtrail.model.permille(s.snap.cpu_busy.unwrap_or(0), q)) } else { "unknown" }, bone())
     iris(s, mut v, mut n, g, 1166.0, 136.0, 0.255, dial(s), ease(s.age, 0, 800), s.hover, if s.hover.is_empty() { .Worst } else { .Hover }, true)
     let share = if t is .Some(q) { "${(bloodtrail.model.permille(q.1, q.0) + 5) / 10}%" } else { "?" }
     let sw = std.num.min(big_w(mut v, 28.0, share), 58.0)
