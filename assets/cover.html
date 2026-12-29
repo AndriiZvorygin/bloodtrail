@@ -1,0 +1,33 @@
+<!doctype html><meta charset="utf-8"><title>BLOOD TRAIL cover</title>
+<!-- Draws docs/cover.png (1280x640). Run assets/cover.sh. SHAPES come from shared/logo.blood. -->
+<style>body{margin:0;background:#0a0909}canvas{display:block;width:1280px;height:640px}</style><canvas id="c" width="1280" height="640"></canvas>
+<script>
+const SHAPES=[/*SHAPES*/];
+const RED='#d3122a',BONE='#ded6c8',INK='#0a0909',c=document.getElementById('c').getContext('2d');
+let seed=7;const rnd=()=>(seed=(seed*16807)%2147483647)/2147483647;
+const CX=905,CY=320,R0=128,R1=246,A0=Math.PI*.75,A1=Math.PI*1.5;
+c.fillStyle=INK;c.fillRect(0,0,1280,640);
+// lids
+for(const up of[-1,1])for(let i=46;i>=0;i--){c.beginPath();for(let x=0;x<=1280;x+=4){const t=Math.min(1,Math.abs(x-CX)/640),b=Math.pow(Math.cos(t*Math.PI/2),2),y=CY+up*(296*b+i*(2.6+8.5*(1-b)));x?c.lineTo(x,y):c.moveTo(x,y)}
+ const g=c.createLinearGradient(CX-640,0,CX+640,0),a=Math.max(.10,.75-i*.04);g.addColorStop(0,`rgba(110,101,91,${a*.28})`);g.addColorStop(.32,`rgba(130,120,108,${a})`);g.addColorStop(.68,`rgba(130,120,108,${a})`);g.addColorStop(1,`rgba(110,101,91,${a*.28})`);c.strokeStyle=g;c.lineWidth=1.5;c.stroke()}
+// threads, from the red fibres down to the edge
+for(let i=0;i<14;i++){const a=A0+A1*(.012+.0145*i),x=CX+(R1-26)*Math.cos(a),y=CY+(R1-26)*Math.sin(a),e=640-i*13;c.beginPath();c.moveTo(x,y);c.bezierCurveTo(x-90,y+22+i*3,e+4,540,e,622);c.strokeStyle=RED;c.lineWidth=2;c.stroke();c.fillStyle=RED;c.fillRect(e-2.5,618,5,22)}
+// iris
+for(let i=0;i<2300;i++){const t=rnd(),a=A0+A1*t+(rnd()-.5)*.02,red=t<.215,lit=t<.62;let r=R1-(R1-R0)*(lit?.34:.12)*rnd()*rnd()*2+(lit?14:-26);
+ const v=red?null:t<.36?[222,214,200]:t<.47?[150,142,131]:lit?[92,86,79]:[52,48,45],k=.82+.18*rnd();c.fillStyle=red?RED:`rgb(${v.map(q=>q*k|0)})`;
+ const w=.0062+.003*rnd(),p=(q,b)=>[CX+q*Math.cos(b),CY+q*Math.sin(b)];c.beginPath();c.moveTo(...p(R0,a-w));c.lineTo(...p(r,a));c.lineTo(...p(R0,a+w));c.fill()}
+// scale
+for(let i=0;i<=80;i++){const a=A0+A1*i/80,l=i%10?6:15;c.beginPath();c.moveTo(CX+(R0-6)*Math.cos(a),CY+(R0-6)*Math.sin(a));c.lineTo(CX+(R0-6-l)*Math.cos(a),CY+(R0-6-l)*Math.sin(a));c.strokeStyle=BONE;c.lineWidth=i%10?1.2:2.6;c.stroke()}
+{const a=A0+A1*.62,q=(d,b)=>[CX+d*Math.cos(b),CY+d*Math.sin(b)];c.fillStyle=BONE;c.beginPath();c.moveTo(...q(R1+34,a));c.lineTo(...q(R0-26,a+.03));c.lineTo(...q(R0-26,a-.03));c.fill()}
+// the drop in the pupil
+c.save();c.translate(CX-128*.56,CY-140*.56);c.scale(.56,.56);c.fillStyle=RED;c.fill(new Path2D('M131 3 C146 52 224 98 223 166 C222 220 182 253 127 253 C73 253 33 219 33 165 C33 99 117 54 131 3 Z'));c.restore();
+// the name, two lines, with worn ink
+const polys=[];{let p=[];for(let i=0;i<SHAPES.length;i++){if(SHAPES[i]===-1){polys.push(p);p=[]}else{p.push([SHAPES[i]/10,SHAPES[++i]/10])}}if(p.length)polys.push(p)}
+const L=document.createElement('canvas');L.width=1280;L.height=640;const l=L.getContext('2d');
+function word(from,to,x,y,w){const s=w/(to-from);l.beginPath();for(const p of polys){if(p[0][0]<from-1||p[0][0]>to+1)continue;p.forEach((q,i)=>l[i?'lineTo':'moveTo'](x+(q[0]-from)*s,y+q[1]*s));l.closePath()}l.fillStyle=BONE;l.fill('evenodd');return 102*s}
+const h=word(184,446,56,58,470);word(477,713,56,58+h+12,470);
+l.globalCompositeOperation='destination-out';for(let i=0;i<5200;i++){const r=rnd();l.globalAlpha=.55+.45*rnd();l.fillRect(56+rnd()*470,50+rnd()*430,r<.93?1:1+rnd()*4,r<.93?1:1+rnd()*2)}
+c.drawImage(L,0,0);
+c.fillStyle=BONE;c.font='19px Consolas, Menlo, monospace';c.fillText('See what your apps do',58,526);c.fillText('behind your back.',58,552);
+c.fillStyle='#8b8378';c.font='15px Consolas, Menlo, monospace';c.fillText('Free. Windows and Mac.',58,590);
+</script>

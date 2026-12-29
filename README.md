@@ -1,6 +1,10 @@
+![BLOOD TRAIL. See what your apps do behind your back.](docs/cover.png)
+
 # BLOOD TRAIL
 
 A CCleaner alternative that also shows what your apps do behind your back. Built from scratch in [Blood](https://blood-lang.org), for Windows and Mac. Unofficial.
+
+**[Download](../../releases)** · [What it shows](#what-it-shows) · [What it never does](#what-it-never-does) · [What it can't see](#what-it-cant-see) · [Build it yourself](#build-it-yourself)
 
 ![The TRAIL screen: 38 servers, and which apps are talking to them](docs/trail.png)
 
