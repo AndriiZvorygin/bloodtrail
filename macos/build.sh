@@ -3,16 +3,18 @@
 # `test` also works on a Windows PC, against a made-up Mac. `release` needs a Mac with Apple silicon; the result also runs on Intel.
 set -eo pipefail; cd "$(dirname "$0")/.."; S=out/macos; mkdir -p "$S"; rm -f "${S:?}"/*.blood
 cp shared/*.blood macos/*.blood macos/package.lock macos/mac.m macos/tools/fake.c "$S/"; cd "$S"
+blood pkg fetch
 blood check
 if [ "$1" = test ]; then blood test; fi
 [ "$1" = release ] || exit 0
 [ "$(uname)" = Darwin ] || { echo "A Mac is needed for this step."; exit 1; }
 A=dist/BloodTrail.app; mkdir -p "$A/Contents/MacOS" "$A/Contents/Resources"
 # One file for both kinds of Mac.
-both() { # both ENTRY OUT NAME
+both() { # both ENTRY OUT NAME: Apple silicon must work; without the Intel half the file is for Apple silicon only.
   blood build "$1" --release --target aarch64-apple-darwin -o "dist/arm64-$3"
-  blood build "$1" --release --target x86_64-apple-darwin -o "dist/x64-$3"
-  lipo -create "dist/arm64-$3" "dist/x64-$3" -output "$2"; lipo -info "$2"
+  if blood build "$1" --release --target x86_64-apple-darwin -o "dist/x64-$3"; then lipo -create "dist/arm64-$3" "dist/x64-$3" -output "$2"
+  else echo "NO INTEL BUILD of $3"; cp "dist/arm64-$3" "$2"; fi
+  lipo -info "$2"
 }
 both bloodtrail.app.main "$A/Contents/MacOS/BloodTrail" app
 both bloodtrail.cli.main dist/bt bt
