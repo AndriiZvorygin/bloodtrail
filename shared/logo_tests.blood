@@ -1,0 +1,15 @@
+namespace bloodtrail.logo
+
+fn alpha(px: Vec<u8>, w: u64, x: u64, y: u64) -> u8 { px[(y * w + x) * 4 + 3] }
+
+test "the logo is solid in the big drop, open in the letters and between them" {
+    let w = W.to_u64()
+    let px = pixels(w, 104, 211, 18, 42)
+    assert alpha(px, w, 120, 72) == 255
+    assert alpha(px, w, 2, 2) == 0
+    // Inside the first O: ring, then hole.
+    let solid = false
+    let hole = false
+    for x in 284..334u64 { if alpha(px, w, x, 52) == 255 { solid = true }; if solid && alpha(px, w, x, 52) == 0 { hole = true } }
+    assert solid && hole
+}

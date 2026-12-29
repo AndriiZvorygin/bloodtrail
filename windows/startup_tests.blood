@@ -1,0 +1,15 @@
+namespace bloodtrail.startup
+
+test "startup switch and package names" {
+    assert approved([2, 0]) == .Some(true) && approved([3, 0]) == .Some(false) && approved([]).is_none()
+    assert package_name("Microsoft.WindowsTerminal_8wek") == "WindowsTerminal" && package_name("plain") == "plain"
+}
+
+test "the switch is written the way Task Manager writes it" {
+    let off = switched([], false, 0x01dc77f6540942dc)
+    assert off.len() == 12 && off[0] == 3 && off[1] == 0 && off[4] == 0xdc && off[11] == 0x01
+    assert approved(off) == .Some(false)
+    let on = switched(off, true, 5)
+    assert on[0] == 2 && on[4] == 0 && on[11] == 0 && approved(on) == .Some(true)
+    assert switched([6, 0], false, 0)[0] == 7
+}

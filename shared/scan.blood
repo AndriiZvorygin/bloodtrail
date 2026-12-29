@@ -1,0 +1,108 @@
+/// Turns raw readings of the system into one snapshot of the PC.
+namespace bloodtrail.scan
+
+/// What has to be remembered between two samples.
+pub struct State {
+    idle: u64 = 0
+    busy_total: u64 = 0
+    cpu: Map<str, u64> = Map.new()
+    paths: Map<str, Option<str>> = Map.new()
+    names: Map<str, str> = Map.new()
+    /// The system's own folder, lower case.
+    root: str = ""
+    ready: bool = false
+}
+
+pub struct Snapshot {
+    pub time: u64
+    pub mem_total: Option<u64> = .None
+    pub mem_used: Option<u64> = .None
+    /// All CPU time in the interval and the busy part, 100 ns units.
+    pub cpu_total: Option<u64> = .None
+    pub cpu_busy: Option<u64> = .None
+    pub disk_free: Option<u64> = .None
+    pub disk_total: Option<u64> = .None
+    pub servers: Option<u64> = .None
+    /// Biggest first.
+    pub apps: Vec<bloodtrail.model.App> = []
+    /// Connections that belong to no app.
+    pub other_conns: Vec<bloodtrail.model.Conn> = []
+    pub conns: Vec<bloodtrail.model.Conn> = []
+    pub procs: Option<u64> = .None
+    pub hidden: u64 = 0
+    /// (pid, private working set) for every process, for checking.
+    pub raw: Vec<(u32, u64)> = []
+}
+
+pub fn State.new() -> State needs { bloodtrail.sys.Sys } {
+    State { root: bloodtrail.sys.system_root() }
+}
+
+/// One sample. CPU shares cover the time since the previous sample, so the first one has none.
+pub fn sample(mut s: State) -> Snapshot needs { bloodtrail.sys.Sys } {
+    let snap = Snapshot { time: bloodtrail.sys.now() }
+    if bloodtrail.sys.system_disk() is .Some(d) {
+        snap.disk_free = .Some(d.0)
+        snap.disk_total = .Some(d.1)
+    }
+    if bloodtrail.sys.cpu_times() is .Some(t) {
+        let all = t.1 + t.2
+        if s.ready && all > s.busy_total {
+            let total = all - s.busy_total
+            let idle = std.num.min(if t.0 > s.idle { t.0 - s.idle } else { 0 }, total)
+            snap.cpu_total = .Some(total)
+            snap.cpu_busy = .Some(total - idle)
+        }
+        s.idle = t.0
+        s.busy_total = all
+    }
+    let raw = bloodtrail.sys.snapshot()
+    if bloodtrail.sys.memory_use() is .Some(m) {
+        snap.mem_total = .Some(m.0)
+        snap.mem_used = .Some(m.1)
+    }
+    let net = bloodtrail.sys.connections()
+    let complete = net.1
+    let conns = move net.0
+    if complete { snap.servers = .Some(bloodtrail.model.distinct(conns)) }
+
+    let .Some(ps) = raw else { snap.conns = move conns; return snap }
+    let cpu: Map<str, u64> = Map.new()
+    let paths: Map<str, Option<str>> = Map.new()
+    for i in 0..ps.len() {
+        let k = bloodtrail.model.cpu_key(ps[i])
+        cpu.insert(k.clone(), ps[i].cpu)
+        let pid = ps[i].pid
+        // Asked once per process, then remembered until it exits.
+        let p = if ps[i].path.is_some() { ps[i].path.clone() } else if s.paths.lookup(k) is .Some(old) { old } else { if pid <= 4 { Option<str>.None } else { bloodtrail.sys.process_path(pid) } }
+        if p.is_none() { snap.hidden += 1 }
+        paths.insert(move k, p.clone())
+        ps[i].path = move p
+    }
+    let apps = bloodtrail.model.group(ps, s.root, s.cpu)
+    if !s.ready { for i in 0..apps.len() { apps[i].cpu = 0; for q in 0..apps[i].members.len() { apps[i].members[q].cpu = 0 } } }
+    bloodtrail.model.guard(mut apps, ps, bloodtrail.sys.Sys.own_pid())
+    bloodtrail.model.attach_conns(mut apps, ps, s.root, conns, complete)
+    uses(mut apps)
+    for i in 0..apps.len() {
+        let path = apps[i].path.clone()
+        let n = if s.names.lookup(path) is .Some(known) { known } else {
+            let fresh = bloodtrail.sys.description(path) ?? bloodtrail.model.stem(path)
+            s.names.insert(path.clone(), fresh.clone())
+            fresh
+        }
+        apps[i].name = move n
+    }
+    apps.sort_by { a, b => b.mem.cmp(a.mem) }
+    let owned: Set<u32> = Set.new()
+    for a in apps { for c in a.conns { let _ = owned.insert(c.pid) } }
+    for c in conns { if !owned.contains(c.pid) { snap.other_conns.push(bloodtrail.model.Conn { pid: c.pid, addr: c.addr.clone(), port: c.port }) } }
+    for p in ps { if p.readable { snap.raw.push((p.pid, p.private_ws)) } }
+    snap.procs = .Some(ps.len())
+    snap.apps = move apps
+    snap.conns = move conns
+    s.cpu = move cpu
+    s.paths = move paths
+    s.ready = true
+    snap
+}

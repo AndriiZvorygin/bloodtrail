@@ -1,0 +1,111 @@
+/// Sizes of folders that programs can rebuild. Reads names and sizes only, and never deletes.
+namespace bloodtrail.junk
+
+pub struct Item {
+    pub kind: str
+    pub label: str
+    pub path: str
+    pub bytes: Option<u64>
+    pub files: u64 = 0
+    /// Folders Windows refused to list. Above zero, `bytes` is a lower bound.
+    pub denied: u64 = 0
+}
+
+pub const KINDS: [str; 5] = ["Temp files", "Browser cache", "Discord cache", "GPU shader cache", "Recycle bin"]
+
+const CHROMIUM: [(str, str); 7] = [
+    ("Chrome", "%LOCALAPPDATA%\\Google\\Chrome\\User Data"),
+    ("Edge", "%LOCALAPPDATA%\\Microsoft\\Edge\\User Data"),
+    ("Brave", "%LOCALAPPDATA%\\BraveSoftware\\Brave-Browser\\User Data"),
+    ("Vivaldi", "%LOCALAPPDATA%\\Vivaldi\\User Data"),
+    ("Yandex", "%LOCALAPPDATA%\\Yandex\\YandexBrowser\\User Data"),
+    ("Opera", "%LOCALAPPDATA%\\Opera Software\\Opera Stable"),
+    ("Opera GX", "%LOCALAPPDATA%\\Opera Software\\Opera GX Stable"),
+]
+
+const FIXED: [(str, str, str); 13] = [
+    ("Temp files", "Your temp folder", "%TEMP%"),
+    ("Temp files", "Windows temp folder", "%SystemRoot%\\Temp"),
+    ("Discord cache", "Discord", "%APPDATA%\\discord\\Cache"),
+    ("Discord cache", "Discord code", "%APPDATA%\\discord\\Code Cache"),
+    ("Discord cache", "Discord GPU", "%APPDATA%\\discord\\GPUCache"),
+    ("GPU shader cache", "NVIDIA DirectX", "%LOCALAPPDATA%\\NVIDIA\\DXCache"),
+    ("GPU shader cache", "NVIDIA OpenGL", "%LOCALAPPDATA%\\NVIDIA\\GLCache"),
+    ("GPU shader cache", "NVIDIA per driver", "%USERPROFILE%\\AppData\\LocalLow\\NVIDIA\\PerDriverVersion\\DXCache"),
+    ("GPU shader cache", "AMD DirectX", "%LOCALAPPDATA%\\AMD\\DxCache"),
+    ("GPU shader cache", "AMD DirectX 12", "%LOCALAPPDATA%\\AMD\\DxcCache"),
+    ("GPU shader cache", "AMD OpenGL", "%LOCALAPPDATA%\\AMD\\GLCache"),
+    ("GPU shader cache", "Intel", "%USERPROFILE%\\AppData\\LocalLow\\Intel\\ShaderCache"),
+    ("GPU shader cache", "Windows DirectX", "%LOCALAPPDATA%\\D3DSCache"),
+]
+
+fn exists(path: str) -> bool needs { bloodtrail.sys.Sys } { bloodtrail.sys.find(path).is_some() }
+
+fn found(mut out: Vec<Item>, kind: str, label: str, path: str) needs { bloodtrail.sys.Sys } {
+    if exists(path) { out.push(Item { kind: kind.clone(), label: label.clone(), path: path.clone(), bytes: .None }) }
+}
+
+/// The folders present on this PC. Sizes are not measured yet.
+pub fn places() -> Vec<Item> needs { bloodtrail.sys.Sys } {
+    let out: Vec<Item> = []
+    for f in FIXED { if bloodtrail.sys.expand(f.2) is .Some(p) { found(mut out, f.0, f.1, p) } }
+    for b in CHROMIUM {
+        let .Some(root) = bloodtrail.sys.expand(b.1) else { continue }
+        if !exists(root) { continue }
+        found(mut out, "GPU shader cache", "${b.0} shaders", "$root\\ShaderCache")
+        found(mut out, "GPU shader cache", "${b.0} Skia shaders", "$root\\GrShaderCache")
+        let profiles: Vec<str> = [root.clone()]
+        if bloodtrail.sys.list(root) is .Some(es) { for e in es { if e.dir && !e.link && (e.name == "Default" || e.name.starts_with("Profile ")) { profiles.push("$root\\${e.name}") } } }
+        for p in profiles {
+            let who = if p == root { b.0.clone() } else { "${b.0} ${bloodtrail.model.stem(p)}" }
+            found(mut out, "Browser cache", who, "$p\\Cache")
+            found(mut out, "Browser cache", "$who code", "$p\\Code Cache")
+            found(mut out, "Browser cache", "$who GPU", "$p\\GPUCache")
+        }
+    }
+    if bloodtrail.sys.expand("%LOCALAPPDATA%\\Mozilla\\Firefox\\Profiles") is .Some(root) {
+        if exists(root) { if bloodtrail.sys.list(root) is .Some(es) {
+            for e in es { if e.dir && !e.link { found(mut out, "Browser cache", "Firefox ${e.name}", "$root\\${e.name}\\cache2") } }
+        } }
+    }
+    out
+}
+
+/// Adds up file sizes under `it.path`, listing at most `budget` folders per call. True when finished.
+/// `todo` holds the folders still to visit and must start empty. Links are not followed, so nothing counts twice.
+pub fn step(mut it: Item, mut todo: Vec<str>, budget: u64) -> bool needs { bloodtrail.sys.Sys } {
+    if it.path.is_empty() { return true }
+    if todo.is_empty() { todo.push(it.path.clone()) }
+    for _i in 0..budget {
+        let dir = todo.pop() catch { NotFound => { return true } }
+        let top = dir == it.path
+        let .Some(es) = bloodtrail.sys.list(dir) else {
+            it.denied += 1
+            if top { return true }
+            continue
+        }
+        let sum = it.bytes.unwrap_or(0)
+        for e in es {
+            if e.dir { if !e.link { todo.push("$dir\\${e.name}") } } else {
+                sum += e.size
+                it.files += 1
+            }
+        }
+        it.bytes = .Some(sum)
+    }
+    todo.is_empty()
+}
+
+pub fn measure(mut it: Item) needs { bloodtrail.sys.Sys } {
+    let todo: Vec<str> = []
+    while !step(mut it, mut todo, 64) {}
+}
+
+pub fn recycle() -> Item needs { bloodtrail.sys.Sys } {
+    let it = Item { kind: "Recycle bin", label: "All drives", path: "", bytes: .None }
+    if bloodtrail.sys.recycle_bin() is .Some(r) {
+        it.bytes = .Some(r.0)
+        it.files = r.1
+    }
+    it
+}

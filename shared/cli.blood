@@ -1,0 +1,73 @@
+/// Terminal report. `--tsv` prints raw numbers for checking against the system's own tools.
+namespace bloodtrail.cli
+
+fn opt(v: Option<u64>) -> str { if v is .Some(n) { "$n" } else { "unknown" } }
+fn size(v: Option<u64>) -> str { if v is .Some(n) { bloodtrail.model.bytes_text(n) } else { "unknown" } }
+fn cut(s: str, w: u64) -> str {
+    let out = ""
+    let n: u64 = 0
+    for c in s.chars() { if n < w { out.push_char(c); n += 1 } }
+    while n < w { out.push(" "); n += 1 }
+    out
+}
+
+fn tsv(s: bloodtrail.scan.Snapshot) -> str {
+    let o = ""
+    o.push("mem_total\t${opt(s.mem_total)}\nmem_used\t${opt(s.mem_used)}\ncpu_total\t${opt(s.cpu_total)}\ncpu_busy\t${opt(s.cpu_busy)}\n")
+    o.push("disk_free\t${opt(s.disk_free)}\nservers\t${opt(s.servers)}\nprocs\t${opt(s.procs)}\nhidden\t${s.hidden}\n")
+    for a in s.apps { o.push("app\t${a.name}\t${a.mem}\t${a.cpu}\t${a.procs}\t${opt(a.servers)}\t${bloodtrail.model.use_text(a.mic, s.time)}\t${bloodtrail.model.use_text(a.cam, s.time)}\t${a.path}\n") }
+    for p in s.raw { o.push("proc\t${p.0}\t${p.1}\n") }
+    for c in s.conns { o.push("conn\t${c.pid}\t${c.addr}\t${c.port}\n") }
+    o
+}
+
+fn report(s: bloodtrail.scan.Snapshot) -> str {
+    let o = "\n  BLOOD TRAIL\n\n"
+    let used = s.mem_used.unwrap_or(0)
+    let busy = s.cpu_busy.unwrap_or(0)
+    let all = s.cpu_total.unwrap_or(0)
+    o.push("  MEMORY   ${size(s.mem_used)} of ${size(s.mem_total)}\n")
+    o.push("  CPU      ${if s.cpu_busy.is_some() { bloodtrail.model.pct_text(bloodtrail.model.permille(busy, all)) } else { "unknown" }}\n")
+    o.push("  DISK     ${size(s.disk_free)} free\n  SERVERS  ${opt(s.servers)} over TCP\n\n")
+    o.push("  ${cut("APP", 32)} ${cut("MEMORY", 9)} ${cut("CPU", 7)} ${cut("SERVERS", 8)} ${cut("MICROPHONE", 12)} CAMERA\n")
+    let mem: u64 = 0
+    let cpu: u64 = 0
+    for a in s.apps {
+        mem += a.mem
+        cpu += a.cpu
+        o.push("  ${cut(a.name, 32)} ${cut(bloodtrail.model.bytes_text(a.mem), 9)} ${cut(bloodtrail.model.pct_text(bloodtrail.model.permille(a.cpu, all)), 7)} ${cut(opt(a.servers), 8)} ${cut(bloodtrail.model.use_text(a.mic, s.time), 12)} ${bloodtrail.model.use_text(a.cam, s.time)}\n")
+    }
+    let rest = if used > mem { used - mem } else { 0 }
+    let rest_cpu = if busy > cpu { busy - cpu } else { 0 }
+    o.push("  ${cut(bloodtrail.sys.OTHER, 32)} ${cut(if rest > 0 { bloodtrail.model.bytes_text(rest) } else { "unknown" }, 9)} ${cut(bloodtrail.model.pct_text(bloodtrail.model.permille(rest_cpu, all)), 7)} ${bloodtrail.model.distinct(s.other_conns)}\n")
+    o
+}
+
+pub fn main() fails { std.sys.IoError } {
+    provide { std.sys.Host } { provide { bloodtrail.sys.Sys } {
+        let args = std.os.args()
+        let raw = args.contains("--tsv")
+        let st = bloodtrail.scan.State.new()
+        let _ = bloodtrail.scan.sample(mut st)
+        std.time.sleep(std.time.millis(if args.contains("--slow") { 8000 } else { 1000 }))
+        let s = bloodtrail.scan.sample(mut st)
+        std.sys.Stdio.write_out(if raw { tsv(s) } else { report(s) })?
+        if args.contains("--live") { return }
+        if !raw { std.sys.Stdio.write_out("\n  JUNK\n")? }
+        let items = bloodtrail.junk.places()
+        items.push(bloodtrail.junk.recycle())
+        for i in 0..items.len() {
+            if items[i].path != "" { bloodtrail.junk.measure(mut items[i]) }
+            let it = items[i]
+            if raw { std.sys.Stdio.write_out("junk\t${it.kind}\t${it.label}\t${opt(it.bytes)}\t${it.files}\t${it.denied}\t${it.path}\n")? } else {
+                let more = if it.denied > 0 && it.bytes.is_some() { "at least " } else { "" }
+                std.sys.Stdio.write_out("  ${cut(it.kind, 18)} ${cut(it.label, 26)} $more${size(it.bytes)}\n")?
+            }
+        }
+        if !raw { std.sys.Stdio.write_out("\n  STARTUP\n")? }
+        for it in bloodtrail.startup.items() {
+            let on = match it.on { .Some(true) => "on", .Some(false) => "off", .None => "unknown" }
+            std.sys.Stdio.write_out(if raw { "start\t${it.name}\t${it.from}\t$on\n" } else { "  ${cut(it.name, 44)} ${cut(on, 8)} ${it.from}\n" })?
+        }
+    } }
+}

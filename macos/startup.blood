@@ -1,0 +1,55 @@
+/// Programs that start when you sign in: launch agents of this user and of all users.
+/// Login items from System Settings, and system daemons, cannot be read without admin rights and are not listed.
+namespace bloodtrail.startup
+
+/// How an entry can be switched. On a Mac every listed one is a `Switch`: it changes only your own sign-in.
+@derive(Copy, Eq) pub enum How { Fixed, Switch, Store }
+
+pub struct Item {
+    pub name: str, pub from: str, pub on: Option<bool>
+    pub how: How = .Fixed
+    /// The agent's file.
+    pub place: str = ""
+    /// The agent's label.
+    pub value: str = ""
+}
+
+pub fn Item.id(it: bloodtrail.startup.Item) -> str { "${it.from}|${it.place}|${it.value}|${it.name}" }
+
+/// What `launchctl print-disabled` says about one label: `.Some(true)` is switched off, `.None` is not mentioned.
+pub fn is_off(said: str, label: str) -> Option<bool> {
+    let want = "\"$label\" => "
+    let at = said.find(want) catch { NotFound => { return .None } }
+    let rest = said[at + want.len()..said.len()].clone()
+    .Some(rest.starts_with("disabled") || rest.starts_with("true"))
+}
+
+fn folder(mut out: Vec<Item>, dir: str, from: str, said: Option<str>) needs { bloodtrail.sys.Sys } {
+    if !bloodtrail.sys.exists(dir) { return }
+    let .Some(es) = bloodtrail.sys.list(dir) else { return }
+    for e in es {
+        if e.dir || !e.name.ends_with(".plist") { continue }
+        let place = "$dir/${e.name}"
+        let .Some(a) = bloodtrail.sys.agent(place) else { continue }
+        // The others wait until something needs them.
+        if !a.1 { continue }
+        let on: Option<bool> = if said is .Some(s) { .Some(!(is_off(s, a.0) ?? a.2)) } else { .None }
+        out.push(Item { name: a.0.clone(), from: from.clone(), on, how: .Switch, place: move place, value: a.0.clone() })
+    }
+}
+
+pub fn items() -> Vec<Item> needs { bloodtrail.sys.Sys } {
+    let out: Vec<Item> = []
+    let said = bloodtrail.sys.disabled_text()
+    let home = bloodtrail.sys.home()
+    if !home.is_empty() { folder(mut out, "$home/Library/LaunchAgents", "your launch agents", said) }
+    folder(mut out, "/Library/LaunchAgents", "all users launch agents", said)
+    out
+}
+
+/// Flips the switch of one agent for your own sign-in; its file is never touched or removed.
+/// False if it has gone or macOS refused.
+pub fn set(id: str, on: bool) -> bool needs { bloodtrail.sys.Sys } {
+    for it in items() { if it.id() == id { return bloodtrail.sys.switch_agent(it.value, on) } }
+    false
+}

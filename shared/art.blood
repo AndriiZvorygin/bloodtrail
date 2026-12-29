@@ -1,0 +1,218 @@
+/// Textures drawn by the app itself when it starts: worn ink, grain, hatching and torn edges.
+namespace bloodtrail.art
+
+@derive(Copy)
+pub struct Art {
+    pub logo: ui.ImageId = ui.ImageId.none()
+    pub wear: ui.ImageId = ui.ImageId.none()
+    pub torn_left: ui.ImageId = ui.ImageId.none()
+    pub torn_mid: ui.ImageId = ui.ImageId.none()
+    pub torn_right: ui.ImageId = ui.ImageId.none()
+    pub fibres: ui.ImageId = ui.ImageId.none()
+    pub lid_top: ui.ImageId = ui.ImageId.none()
+    pub lid_bottom: ui.ImageId = ui.ImageId.none()
+    pub edge_top: ui.ImageId = ui.ImageId.none()
+    pub edge_bottom: ui.ImageId = ui.ImageId.none()
+    pub bar_grain: ui.ImageId = ui.ImageId.none()
+    pub bar_hatch: ui.ImageId = ui.ImageId.none()
+}
+
+/// The iris runs from the pupil's edge to the longest fibre, in sheet units.
+pub const PUPIL: f32 = 150.0
+pub const IRIS: f32 = 284.0
+/// The eyelids: two halves, each LID_W by LID_H, meeting on the eye's middle line.
+/// They start at the sheet's left edge; the lines are flat there, so EDGE columns stretch over any margin.
+pub const LID_W: u64 = 1600
+pub const LID_H: u64 = 320
+pub const EDGE: u64 = 4
+pub const WEAR_W: u64 = 660
+pub const WEAR_H: u64 = 400
+
+fn blank(w: u64, h: u64) -> Vec<u8> { Vec.filled<u8>(w * h * 4, 0) }
+
+fn dot(mut px: Vec<u8>, w: u64, h: u64, x: i64, y: i64, r: u8, g: u8, b: u8) {
+    if x < 0 || y < 0 || x >= w.to_i64() || y >= h.to_i64() { return }
+    let at = (y.to_u64() * w + x.to_u64()) * 4
+    px[at] = r
+    px[at + 1] = g
+    px[at + 2] = b
+    px[at + 3] = 255
+}
+
+fn hole(mut px: Vec<u8>, w: u64, h: u64, x: i64, y: i64) { dot(mut px, w, h, x, y, 10, 9, 9) }
+
+/// Missing ink: fine specks plus short ragged scratches.
+pub fn wear(w: u64, h: u64) -> Vec<u8> {
+    let px = blank(w, h)
+    let r = std.rand.seeded(41)
+    for _i in 0..w * h / 28 { hole(mut px, w, h, r.range_i64(0, w.to_i64()), r.range_i64(0, h.to_i64())) }
+    for _i in 0..w * h / 900 {
+        let x = r.range_i64(0, w.to_i64())
+        let y = r.range_i64(0, h.to_i64())
+        for _k in 0..r.below(14) {
+            hole(mut px, w, h, x, y)
+            hole(mut px, w, h, x + 1, y)
+            x += r.range_i64(-2, 3)
+            y += r.range_i64(-1, 2)
+        }
+    }
+    px
+}
+
+pub fn grain(w: u64, h: u64, percent: u64) -> Vec<u8> {
+    let px = blank(w, h)
+    let r = std.rand.seeded(9)
+    for y in 0..h { for x in 0..w { if r.below(100) < percent { hole(mut px, w, h, x.to_i64(), y.to_i64()) } } }
+    px
+}
+
+pub fn hatch(w: u64, h: u64, step: u64) -> Vec<u8> {
+    let px = blank(w, h)
+    for y in 0..h { for x in 0..w { if (x + y) % step == 0 { dot(mut px, w, h, x.to_i64(), y.to_i64(), 66, 60, 56) } } }
+    px
+}
+
+/// The iris as a stencil at double size: background colour everywhere except along the fibres,
+/// so the colours drawn underneath show through as single hairs. The open bottom is left clear.
+pub fn fibres() -> Vec<u8> {
+    let side = (IRIS * 4.0).to_u64()
+    let c = side.to_f32() / 2.0
+    let px = blank(side, side)
+    for y in 0..side { for x in 0..side {
+        let dx = x.to_f32() + 0.5 - c
+        let dy = y.to_f32() + 0.5 - c
+        let d = dx * dx + dy * dy
+        let inner = PUPIL * 2.0 - 2.0
+        if d < c * c && d > inner * inner && !(dy > 0.0 && std.f32.abs(dx) < dy) { hole(mut px, side, side, x.to_i64(), y.to_i64()) }
+    } }
+    let r = std.rand.seeded(17)
+    let count: u64 = 1500
+    for i in 0..count {
+        let a = 2.35619449 + 4.71238898 * (i.to_f32() + 0.5) / count.to_f32()
+        let end = PUPIL + 66.0 + r.unit_f32() * 66.0
+        let bend = r.range_f32(-0.025, 0.025)
+        let q = PUPIL + r.unit_f32() * 6.0
+        let step: u64 = 0
+        while q < end {
+            if step % 24 == 0 { a += bend * 0.1 + r.range_f32(-0.006, 0.006) }
+            let x = (c + 2.0 * q * std.f32.cos(a)).to_i64()
+            let y = (c + 2.0 * q * std.f32.sin(a)).to_i64()
+            for oy in 0..2i64 { for ox in 0..2i64 { clear(mut px, side, x + ox, y + oy) } }
+            q += 0.45
+            step += 1
+        }
+    }
+    px
+}
+
+fn clear(mut px: Vec<u8>, side: u64, x: i64, y: i64) {
+    if x < 0 || y < 0 || x >= side.to_i64() || y >= side.to_i64() { return }
+    px[(y.to_u64() * side + x.to_u64()) * 4 + 3] = 0
+}
+
+/// Half of the eyelids: level lines pushed apart by the eye, heavier close to it.
+/// Solid outside the opening, so sliding the halves together shuts the eye.
+pub fn lid(top: bool) -> Vec<u8> {
+    let px = blank(LID_W, LID_H)
+    let middle = 800.0
+    for x in 0..LID_W {
+        let u = std.f32.abs((x.to_f32() + 0.5 - middle) / 400.0)
+        let g = std.f32.exp(-std.f32.pow(u, 2.6))
+        let slope = 330.0 * g * 2.6 * std.f32.pow(u, 1.6) / 400.0
+        let push = 330.0 * g
+        let first = std.f32.sqrt(36.0 + push * push)
+        for row in 0..LID_H {
+            if row.to_f32() + 1.0 < first { continue }
+            let y = if top { LID_H - 1 - row } else { row }
+            hole(mut px, LID_W, LID_H, x.to_i64(), y.to_i64())
+        }
+        for i in 0..40u64 {
+            let d = 6.0 + i.to_f32() * 13.0
+            let at = std.f32.sqrt(d * d + push * push)
+            let tilt = slope * push / at
+            let m = g * std.num.max(0.0, 1.0 - i.to_f32() / 24.0)
+            let half = (0.8 + 4.6 * m) * std.f32.sqrt(1.0 + tilt * tilt) / 2.0
+            let from = std.num.max(at - half, 0.0)
+            let to = std.num.min(at + half, LID_H.to_f32())
+            let row = from.to_u64()
+            while row < LID_H && row.to_f32() < to {
+                let part = std.num.min(to, row.to_f32() + 1.0) - std.num.max(from, row.to_f32())
+                let y = if top { LID_H - 1 - row } else { row }
+                let p = (y * LID_W + x) * 4
+                if part > 0.0 {
+                    px[p] = mix(px[p], 34.0 + 66.0 * m, part)
+                    px[p + 1] = mix(px[p + 1], 31.0 + 62.0 * m, part)
+                    px[p + 2] = mix(px[p + 2], 28.0 + 57.0 * m, part)
+                    px[p + 3] = 255
+                }
+                row += 1
+            }
+        }
+    }
+    px
+}
+
+/// The left-most columns of a lid.
+fn edge(px: Vec<u8>) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for y in 0..LID_H { for q in 0..EDGE * 4 { out.push(px[y * LID_W * 4 + q]) } }
+    out
+}
+
+fn mix(old: u8, new: f32, part: f32) -> u8 {
+    let o = old.to_f32()
+    let q = std.num.min(part, 1.0)
+    std.num.clamp(o + (std.num.max(new, o) - o) * q, 0.0, 255.0).to_u8()
+}
+
+pub const TORN_W: u64 = 22
+pub const TORN_H: u64 = 28
+
+/// The ragged end of a red highlight, solid towards the right, or towards the left when `flip`.
+pub fn torn(seed: u64, flip: bool) -> Vec<u8> {
+    let px = blank(TORN_W, TORN_H)
+    let r = std.rand.seeded(seed)
+    let edge: i64 = 9
+    for y in 0..TORN_H {
+        edge = std.num.clamp(edge + r.range_i64(-6, 7), 1, 17)
+        for x in 0..TORN_W {
+            let gone = x.to_i64() < edge || (x.to_i64() < edge + 5 && r.below(100) < 35)
+            if !gone { dot(mut px, TORN_W, TORN_H, (if flip { TORN_W - 1 - x } else { x }).to_i64(), y.to_i64(), 200, 16, 40) }
+        }
+    }
+    px
+}
+
+/// The body of the highlight: solid behind the words, dry brush along the top and bottom.
+pub fn torn_body(w: u64, h: u64) -> Vec<u8> {
+    let px = blank(w, h)
+    let r = std.rand.seeded(5)
+    let up: i64 = 1
+    let down: i64 = 1
+    for x in 0..w {
+        if x % 3 == 0 { up = std.num.clamp(up + r.range_i64(-1, 2), 0, 3); down = std.num.clamp(down + r.range_i64(-1, 2), 0, 3) }
+        for y in up.to_u64()..h - down.to_u64() { dot(mut px, w, h, x.to_i64(), y.to_i64(), 200, 16, 40) }
+    }
+    px
+}
+
+pub fn load(mut sh: ui.Window) -> Art needs { ui.WindowHost } {
+    let a = Art {}
+    let lw = (bloodtrail.logo.W / 2.0).to_u64()
+    a.logo = sh.upload_image(bloodtrail.logo.pixels(lw, 52, 211, 18, 42).view_of(), lw, 52)
+    a.wear = sh.upload_image(wear(WEAR_W, WEAR_H).view_of(), WEAR_W, WEAR_H)
+    a.torn_left = sh.upload_image(torn(3, false).view_of(), TORN_W, TORN_H)
+    a.torn_right = sh.upload_image(torn(8, true).view_of(), TORN_W, TORN_H)
+    a.torn_mid = sh.upload_image(torn_body(200, TORN_H).view_of(), 200, TORN_H)
+    let side = (IRIS * 4.0).to_u64()
+    a.fibres = sh.upload_image(fibres().view_of(), side, side)
+    let top = lid(true)
+    a.lid_top = sh.upload_image(top.view_of(), LID_W, LID_H)
+    a.edge_top = sh.upload_image(edge(top).view_of(), EDGE, LID_H)
+    let bottom = lid(false)
+    a.lid_bottom = sh.upload_image(bottom.view_of(), LID_W, LID_H)
+    a.edge_bottom = sh.upload_image(edge(bottom).view_of(), EDGE, LID_H)
+    a.bar_grain = sh.upload_image(grain(120, 14, 22).view_of(), 120, 14)
+    a.bar_hatch = sh.upload_image(hatch(120, 14, 6).view_of(), 120, 14)
+    a
+}

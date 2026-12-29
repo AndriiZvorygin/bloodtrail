@@ -1,0 +1,65 @@
+/// Closing programs. Works only on the exact processes the person was shown and said yes to.
+namespace bloodtrail.act
+
+/// A process as it was when the question was asked. The start time tells it from a later one with the same pid.
+pub struct Target { pub pid: u32, pub created: u64, pub name: str }
+
+/// What a request did: how many it reached and how many the system refused.
+@derive(Copy, Eq) pub struct Done { pub reached: u64 = 0, pub refused: u64 = 0 }
+
+pub fn targets(a: bloodtrail.model.App) -> Vec<Target> {
+    let out: Vec<Target> = []
+    if !a.guard.is_empty() { return out }
+    for m in a.members { out.push(Target { pid: m.pid, created: m.created, name: m.name.clone() }) }
+    // The oldest is the one that would restart the others.
+    out.sort_by { x, y => x.created.cmp(y.created) }
+    out
+}
+
+/// What can be asked to close: main windows on Windows, running programs on a Mac.
+pub fn windows(ts: Vec<Target>) -> Vec<u64> needs { bloodtrail.sys.Sys } {
+    let live: Set<u32> = Set.new()
+    for t in ts { if bloodtrail.sys.started(t.pid) == .Some(t.created) { let _ = live.insert(t.pid) } }
+    let out: Vec<u64> = []
+    for w in bloodtrail.sys.closers() { if live.contains(w.1) { out.push(w.0) } }
+    out
+}
+
+/// Asks each of them to close, the way its own button or menu does. The program may ask to save, or say no.
+pub fn close(ts: Vec<Target>) -> Done needs { bloodtrail.sys.Sys } {
+    let d = Done {}
+    for w in windows(ts) { if bloodtrail.sys.ask_close(w) { d.reached += 1 } else { d.refused += 1 } }
+    d
+}
+
+/// Ends the processes at once. Anything unsaved in them is lost.
+pub fn force(ts: Vec<Target>) -> Done needs { bloodtrail.sys.Sys } {
+    let d = Done {}
+    for t in ts {
+        match bloodtrail.sys.stop(t.pid, t.created) {
+            .Some(true) => d.reached += 1
+            .Some(false) => d.refused += 1
+            .None => {}
+        }
+    }
+    d
+}
+
+/// `chrome.exe x23, helper.exe`: what is about to be closed, at most three names.
+pub fn list_text(ts: Vec<Target>) -> str {
+    let names: Vec<str> = []
+    let counts: Vec<u64> = []
+    for t in ts {
+        let seen = false
+        for i in 0..names.len() { if names[i] == t.name { counts[i] += 1; seen = true } }
+        if !seen { names.push(t.name.clone()); counts.push(1) }
+    }
+    let out = ""
+    for i in 0..names.len() {
+        if i == 3 { out.push(" and ${names.len() - 3} more"); break }
+        if i > 0 { out.push(", ") }
+        out.push(names[i])
+        if counts[i] > 1 { out.push(" x${counts[i]}") }
+    }
+    out
+}

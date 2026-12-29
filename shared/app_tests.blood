@@ -1,0 +1,280 @@
+namespace bloodtrail.app
+
+fn fake(name: str, mem: u64, servers: u64) -> bloodtrail.model.App {
+    let a = bloodtrail.model.App { key: name.clone(), name: name.clone(), path: "C:\\x\\$name.exe", mem, cpu: 100 - mem, procs: 1, servers: .Some(servers) }
+    a.members = [bloodtrail.model.Member { pid: 7, name: "one.exe", mem: 1, cpu: 5 }, bloodtrail.model.Member { pid: 8, name: "two.exe", mem: 9, cpu: 1 }]
+    for i in 0..servers { a.conns.push(bloodtrail.model.Conn { pid: 1, addr: "10.0.0.$i", port: 443 }) }
+    a
+}
+
+fn state(apps: Vec<bloodtrail.model.App>) -> State {
+    let s = State { snap: bloodtrail.scan.Snapshot { time: 1, mem_total: .Some(200), mem_used: .Some(150), cpu_total: .Some(1000), cpu_busy: .Some(300), servers: .Some(9) } }
+    s.snap.apps = clone_all(apps)
+    s.age = OPENING_MS
+    arrange(mut s)
+    s
+}
+
+fn clone_all(v: Vec<bloodtrail.model.App>) -> Vec<bloodtrail.model.App> {
+    let out: Vec<bloodtrail.model.App> = []
+    for a in v { out.push(fake(a.name, a.mem, a.servers.unwrap_or(0))) }
+    out
+}
+
+fn two() -> State { state([fake("small", 20, 7), fake("large", 80, 2)]) }
+
+fn at(share: f32) -> (f32, f32) {
+    let a = A0 + SPAN * share
+    let p = ui.canvas.Pt.rotate(ui.canvas.Pt.new(CX + 200.0, CY), ui.canvas.Pt.new(CX, CY), a)
+    (p.x, p.y)
+}
+
+test "order follows the chosen gauge and the headline follows servers" {
+    let s = two()
+    assert s.snap.apps[s.order[0]].name == "large"
+    assert talker(s) == .Some(0)
+    update(mut s, .Click(.Cpu))
+    assert s.snap.apps[s.order[0]].name == "small"
+}
+
+test "gauge points find the right segment all the way round" {
+    let s = two()
+    let a = at(0.02)
+    let b = at(0.35)
+    let c = at(0.45)
+    let d = at(0.70)
+    let e = at(0.90)
+    assert hit(s, a.0, a.1) == .App(1) && hit(s, b.0, b.1) == .App(1)
+    assert hit(s, c.0, c.1) == .App(0)
+    assert hit(s, d.0, d.1) == .Rest
+    assert hit(s, e.0, e.1) == .Nothing
+    assert hit(s, CX, CY) == .Nothing
+}
+
+test "rows, tabs and an empty list" {
+    let s = two()
+    assert hit(s, 100.0, 740.0) == .App(1) && hit(s, 300.0, 740.0) == .App(0) && hit(s, 600.0, 740.0) == .Nothing
+    assert hit(s, 640.0, 25.0) == .Tab(2) && hit(s, 580.0, 25.0) == .Tab(1)
+    let none = state([])
+    assert hit(none, 100.0, 740.0) == .Nothing
+}
+
+test "hovering a segment marks the app, clicking opens it, back returns" {
+    let s = two()
+    let w = ui.Scene.open<Msg>(1024, 1280.0, 800.0)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    let a = at(0.02)
+    w.input_with(mut s, .Move { x: a.0, y: a.1 }, draw, on)
+    assert s.hover == "large"
+    w.input_with(mut s, .Down { x: 300.0, y: 740.0 }, draw, on)
+    assert s.page == .Autopsy && s.picked == "small"
+    w.input_with(mut s, .Down { x: 60.0, y: 70.0 }, draw, on)
+    assert s.page == .Trail
+}
+
+test "every page draws with full, empty and unreadable data" {
+    let blank = State { snap: bloodtrail.scan.Snapshot { time: 1 }, age: OPENING_MS }
+    let many = state([fake("busy", 80, 300), fake("Очень длинное имя приложения", 10, 0)])
+    many.picked = "busy"
+    let all: Vec<State> = [two(), move blank, move many]
+    for s in mut all {
+        for p in [Page.Trail, Page.Tasks, Page.Junk, Page.Startup, Page.Autopsy, Page.Kind] {
+            s.page = p
+            let w = ui.Scene.open<Msg>(1024, 1280.0, 800.0)
+            let sh = ui.FakeShell {}
+            let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+        }
+    }
+}
+
+test "scrolling a long address list stops at its ends" {
+    let s = state([fake("busy", 80, 50)])
+    update(mut s, .Click(.App(0)))
+    update(mut s, .Scroll(-3))
+    assert s.scroll == 0
+    for _i in 0..20u64 { update(mut s, .Scroll(3)) }
+    assert s.scroll == 50 - FIT
+}
+
+test "junk sums keep unread folders visible" {
+    let it = bloodtrail.junk.Item { kind: KINDS[0].clone(), label: "a", path: "x", bytes: .Some(5) }
+    let bad = bloodtrail.junk.Item { kind: KINDS[0].clone(), label: "b", path: "y", bytes: .None, denied: 1 }
+    let t = kind_sum([move it, move bad], KINDS[0])
+    assert t.0 == 5 && t.1 && t.2
+    assert !kind_sum([], KINDS[0]).1
+}
+
+test "text cuts on letters, not bytes" {
+    assert clip("Привет", 4) == "При~" && clip("abc", 3) == "abc"
+    assert prefix("Привет", 2) == 4 && prefix("ab", 9) == 2
+    assert ease(0, 0, 10) == 0.0 && ease(10, 0, 10) == 1.0
+}
+
+test "the list scrolls to every app and follows the highlight" {
+    let names: Vec<bloodtrail.model.App> = []
+    for i in 0..8u64 { names.push(fake("app$i", 20 - i, 1)) }
+    let s = state(names)
+    assert hit(s, 100.0, 740.0) == .App(0)
+    for _i in 0..20u64 { update(mut s, .Scroll(3)) }
+    assert first_row(s) == 3 && hit(s, 100.0, 740.0) == .App(3) && hit(s, 1100.0, 740.0) == .App(7)
+    update(mut s, .Hover(.App(1)))
+    assert s.hover == "app1" && first_row(s) == 1
+    update(mut s, .Hover(.App(7)))
+    assert first_row(s) == 3
+    for _i in 0..20u64 { update(mut s, .Step(-1)) }
+    assert s.hover == "app0" && first_row(s) == 0
+}
+
+test "junk and startup use the same eye" {
+    let s = two()
+    s.page = .Junk
+    s.junk = [
+        bloodtrail.junk.Item { kind: KINDS[0].clone(), label: "a", path: "x", bytes: .Some(5) },
+        bloodtrail.junk.Item { kind: KINDS[3].clone(), label: "b", path: "y", bytes: .Some(60) },
+        bloodtrail.junk.Item { kind: KINDS[3].clone(), label: "c", path: "z", bytes: .Some(35) },
+    ]
+    let p = at(0.5)
+    assert hit(s, p.0, p.1) == .Kind(3) && hit(s, 100.0, 740.0) == .Kind(3) && hit(s, 300.0, 740.0) == .Kind(0)
+    update(mut s, .Click(.Kind(3)))
+    assert s.page == .Kind && s.picked == KINDS[3]
+    let f = folders(s, s.picked)
+    assert f.len() == 2 && f[0] == 1
+    update(mut s, .Click(.Back))
+    assert s.page == .Junk
+    s.page = .Startup
+    s.startup = [bloodtrail.startup.Item { name: "off", from: "", on: .Some(false) }, bloodtrail.startup.Item { name: "on", from: "", on: .Some(true) }]
+    let q = at(0.2)
+    assert hit(s, q.0, q.1) == .Item(1) && hit(s, 100.0, 716.0) == .Item(1) && hit(s, 300.0, 716.0) == .Item(0)
+    assert dial(s).used == 1.0
+}
+
+test "tasks sort by any column and open into processes" {
+    let s = two()
+    update(mut s, .Click(.Tab(1)))
+    assert s.page == .Tasks
+    update(mut s, .Click(.Sort(2)))
+    assert s.snap.apps[task_order(s)[0]].name == "large"
+    update(mut s, .Click(.Sort(4)))
+    assert s.snap.apps[task_order(s)[0]].name == "small"
+    update(mut s, .Click(.Sort(0)))
+    assert s.snap.apps[task_order(s)[0]].name == "large"
+    assert task_lines(s).len() == 3
+    assert hit(s, 100.0, 260.0) == .Row(1) && hit(s, 1160.0, 260.0) == .App(1) && hit(s, 1220.0, 260.0) == .Shut(1) && hit(s, 100.0, 312.0) == .Nothing
+    update(mut s, .Click(.Row(1)))
+    let l = task_lines(s)
+    assert l.len() == 5 && l[1].1 == .Some(1) && l[2].1 == .Some(0)
+    update(mut s, .Click(.App(1)))
+    assert s.page == .Autopsy
+    update(mut s, .Click(.Back))
+    assert s.page == .Tasks
+}
+
+fn opened(mut s: State) { s.dialog.ready = true }
+
+test "nothing is closed without a yes, and never by a double click" {
+    let s = two()
+    update(mut s, .Click(.Tab(1)))
+    update(mut s, .Click(.Shut(1)))
+    assert s.dialog.ask == .Close && s.wish == .Look && s.dialog.targets.len() == 2
+    s.wish = .Nothing
+    s.dialog.windows = .Some(1)
+    assert hit(s, 490.0, 500.0) == .Yes && hit(s, 770.0, 500.0) == .No && hit(s, 580.0, 25.0) == .Nothing
+    update(mut s, .Click(.Yes))
+    assert s.wish == .Nothing
+    for m in [Msg.Open, Msg.Step(1), Msg.Scroll(3), Msg.Click(.Tab(0)), Msg.Click(.Shut(0))] { update(mut s, m) }
+    assert s.page == .Tasks && s.wish == .Nothing && s.dialog.name == "large"
+    opened(mut s)
+    update(mut s, .Click(.Yes))
+    assert s.wish == .Close
+    s.wish = .Nothing
+    update(mut s, .Click(.Back))
+    assert s.dialog.ask == .Nothing && s.page == .Tasks
+}
+
+test "force stop always takes a second yes" {
+    let s = two()
+    update(mut s, .Click(.Shut(0)))
+    s.wish = .Nothing
+    s.dialog.windows = .Some(0)
+    opened(mut s)
+    assert words(s.dialog).yes == "FORCE STOP"
+    update(mut s, .Click(.Yes))
+    assert s.dialog.ask == .Force && s.wish == .Nothing && !s.dialog.ready
+    update(mut s, .Click(.Yes))
+    assert s.wish == .Nothing
+    opened(mut s)
+    update(mut s, .Click(.Yes))
+    assert s.wish == .Force
+}
+
+test "closing is reported from what still runs" {
+    let s = two()
+    update(mut s, .Click(.Shut(0)))
+    turn(mut s, .Waiting)
+    s.dialog.since = .Some(1000)
+    settle(mut s, 3000)
+    assert s.dialog.ask == .Waiting && s.dialog.left == 2
+    settle(mut s, 7000)
+    assert s.dialog.ask == .Stuck && words(s.dialog).yes == "FORCE STOP"
+    s.dialog.done = bloodtrail.act.Done { refused: 1 }
+    assert words(s.dialog).yes == ""
+    turn(mut s, .Waiting)
+    s.snap.apps = []
+    settle(mut s, 8000)
+    assert s.dialog.ask == .Closed && s.dialog.left == 0
+    // The same pid with another start time is another program.
+    let again = two()
+    update(mut again, .Click(.Shut(0)))
+    turn(mut again, .Waiting)
+    for i in 0..2u64 { again.snap.apps[0].members[i].created = 99; again.snap.apps[1].members[i].created = 99 }
+    settle(mut again, 1)
+    assert again.dialog.ask == .Closed && again.dialog.left == 1
+}
+
+test "guarded apps have no close button" {
+    let s = two()
+    s.snap.apps[1].guard = "it is a service"
+    s.page = .Tasks
+    assert hit(s, 1220.0, 260.0) == .Nothing
+    update(mut s, .Click(.Shut(1)))
+    assert s.dialog.ask == .Nothing && bloodtrail.act.targets(s.snap.apps[1]).len() == 0
+    s.page = .Autopsy
+    s.picked = "large"
+    assert hit(s, 100.0, 755.0) == .Nothing
+    s.picked = "small"
+    assert hit(s, 100.0, 755.0) == .Shut(0)
+}
+
+test "startup asks before switching and leaves all-user entries alone" {
+    let s = two()
+    s.page = .Startup
+    s.startup = [bloodtrail.startup.Item { name: "mine", from: "", on: .Some(true), how: .Switch }, bloodtrail.startup.Item { name: "all", from: "", on: .Some(true) }]
+    update(mut s, .Click(.Item(0)))
+    assert s.dialog.ask == .Switch && !s.dialog.turn_on && s.wish == .Nothing
+    opened(mut s)
+    update(mut s, .Click(.Yes))
+    assert s.wish == .Switch
+    s.wish = .Nothing
+    update(mut s, .Click(.No))
+    update(mut s, .Click(.Item(1)))
+    opened(mut s)
+    update(mut s, .Click(.Yes))
+    assert s.dialog.ask == .Fixed && s.wish == .Nothing && hit(s, 490.0, 500.0) == .Nothing
+}
+
+test "every dialog draws and fits" {
+    let s = two()
+    update(mut s, .Click(.Shut(0)))
+    for a in [Ask.Close, Ask.Force, Ask.Waiting, Ask.Closed, Ask.Stuck, Ask.Switch, Ask.Fixed, Ask.Failed] {
+        for k in 0..3u64 {
+            s.dialog.ask = a
+            s.dialog.windows = if k == 2 { .None } else { .Some(k) }
+            s.dialog.turn_on = k == 1
+            for l in words(s.dialog).lines { assert letters(l) <= 60 }
+            let w = ui.Scene.open<Msg>(1024, 1280.0, 800.0)
+            let sh = ui.FakeShell {}
+            let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+        }
+    }
+}

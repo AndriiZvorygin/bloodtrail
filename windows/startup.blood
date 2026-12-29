@@ -1,0 +1,128 @@
+/// Programs that start when you sign in: Run keys, Startup folders and Store app startup tasks.
+/// Services, drivers and scheduled tasks are not listed.
+namespace bloodtrail.startup
+
+/// How an entry can be switched. `Fixed` ones belong to all users or to a policy and need admin rights.
+@derive(Copy, Eq) pub enum How { Fixed, Switch, Store }
+
+pub struct Item {
+    pub name: str, pub from: str, pub on: Option<bool>
+    pub how: How = .Fixed
+    /// Where its switch lives in your part of the registry.
+    pub place: str = ""
+    pub value: str = ""
+}
+
+pub fn Item.id(it: bloodtrail.startup.Item) -> str { "${it.from}|${it.place}|${it.value}|${it.name}" }
+
+const RUN: str = "Software\\Microsoft\\Windows\\CurrentVersion\\Run"
+const RUN32: str = "Software\\WOW6432Node\\Microsoft\\Windows\\CurrentVersion\\Run"
+const OKAY: str = "Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\StartupApproved"
+const TASKS: str = "Software\\Classes\\Local Settings\\Software\\Microsoft\\Windows\\CurrentVersion\\AppModel\\SystemAppData"
+
+/// Task Manager's switch: an even first byte is on, odd is off, and no entry means never switched off.
+pub fn approved(data: Vec<u8>) -> Option<bool> { if data.is_empty() { .None } else { .Some(data[0] % 2 == 0) } }
+
+fn switches(root: u64, sub: str) -> Vec<bloodtrail.sys.Value> needs { bloodtrail.sys.Sys } {
+    if bloodtrail.sys.key(root, "$OKAY\\$sub") is .Open(h) {
+        let v = bloodtrail.sys.values(h)
+        bloodtrail.sys.close(h)
+        return v
+    }
+    []
+}
+
+/// The bytes Task Manager writes: the switch, then when it was switched off.
+pub fn switched(old: Vec<u8>, on: bool, now: u64) -> Vec<u8> {
+    let out = Vec.filled<u8>(12, 0)
+    let first: u8 = if old.is_empty() { 2 } else { old[0] & 0xFE }
+    out[0] = if on { first } else { first | 1 }
+    if !on { for i in 0..8u64 { out[4 + i] = ((now >> (i * 8)) & 255).to_u8() } }
+    out
+}
+
+/// Flips the switch of one entry; the entry itself is never touched or removed.
+/// False if it cannot be switched from here, has gone, or Windows refused.
+pub fn set(id: str, on: bool) -> bool needs { bloodtrail.sys.Sys } {
+    for it in items() {
+        if it.id() != id { continue }
+        return match it.how {
+            .Fixed => false
+            .Store => bloodtrail.sys.write(it.place, "State", 4, [if on { 2 } else { 1 }, 0, 0, 0], false)
+            .Switch => {
+                let old: Vec<u8> = []
+                if bloodtrail.sys.key(bloodtrail.sys.HKCU, it.place) is .Open(h) {
+                    for v in bloodtrail.sys.values(h) { if v.name == it.value { old = v.data.clone() } }
+                    bloodtrail.sys.close(h)
+                }
+                bloodtrail.sys.write(it.place, it.value, 3, switched(old, on, bloodtrail.sys.now()), true)
+            }
+        }
+    }
+    false
+}
+
+/// Only entries that belong to this user alone can be switched without admin rights.
+fn how(root: u64) -> How { if root == bloodtrail.sys.HKCU { .Switch } else { .Fixed } }
+
+fn state(sw: Vec<bloodtrail.sys.Value>, name: str) -> Option<bool> {
+    for v in sw { if v.name == name { return approved(v.data) } }
+    .Some(true)
+}
+
+fn run_key(mut out: Vec<Item>, root: u64, path: str, sub: str, from: str) needs { bloodtrail.sys.Sys } {
+    if bloodtrail.sys.key(root, path) is .Open(h) {
+        let sw = switches(root, sub)
+        for v in bloodtrail.sys.values(h) {
+            // The unnamed default value is not a program.
+            if !v.name.is_empty() { out.push(Item { name: v.name.clone(), from: from.clone(), on: state(sw, v.name), how: how(root), place: "$OKAY\\$sub", value: v.name.clone() }) }
+        }
+        bloodtrail.sys.close(h)
+    }
+}
+
+fn folder(mut out: Vec<Item>, root: u64, path: str, from: str) needs { bloodtrail.sys.Sys } {
+    let .Some(dir) = bloodtrail.sys.expand(path) else { return }
+    let sw = switches(root, "StartupFolder")
+    if bloodtrail.sys.list(dir) is .Some(es) {
+        for e in es { if !e.dir && std.text.lower(e.name) != "desktop.ini" {
+            let shown = if std.text.lower(e.name).ends_with(".lnk") { e.name[0..e.name.len() - 4].clone() } else { e.name.clone() }
+            out.push(Item { name: move shown, from: from.clone(), on: state(sw, e.name), how: how(root), place: "$OKAY\\StartupFolder", value: e.name.clone() })
+        } }
+    }
+}
+
+pub fn items() -> Vec<Item> needs { bloodtrail.sys.Sys } {
+    let out: Vec<Item> = []
+    run_key(mut out, bloodtrail.sys.HKCU, RUN, "Run", "your registry")
+    run_key(mut out, bloodtrail.sys.HKLM, RUN, "Run", "all users registry")
+    run_key(mut out, bloodtrail.sys.HKLM, RUN32, "Run32", "all users registry, 32-bit")
+    folder(mut out, bloodtrail.sys.HKCU, "%APPDATA%\\Microsoft\\Windows\\Start Menu\\Programs\\Startup", "your startup folder")
+    folder(mut out, bloodtrail.sys.HKLM, "%ProgramData%\\Microsoft\\Windows\\Start Menu\\Programs\\Startup", "all users startup folder")
+    if bloodtrail.sys.key(bloodtrail.sys.HKCU, TASKS) is .Open(h) {
+        for pkg in bloodtrail.sys.subkeys(h) {
+            if bloodtrail.sys.key(bloodtrail.sys.HKCU, "$TASKS\\$pkg") is .Open(k) {
+                for task in bloodtrail.sys.subkeys(k) {
+                    if bloodtrail.sys.key(bloodtrail.sys.HKCU, "$TASKS\\$pkg\\$task") is .Open(t) {
+                        if bloodtrail.sys.query_u64(t, "State") is .Some(st) {
+                            out.push(Item { name: package_name(pkg), from: "Store app", on: .Some(st == 2 || st == 4), how: if st <= 2 { .Store } else { .Fixed }, place: "$TASKS\\$pkg\\$task", value: "State" })
+                        }
+                        bloodtrail.sys.close(t)
+                    }
+                }
+                bloodtrail.sys.close(k)
+            }
+        }
+        bloodtrail.sys.close(h)
+    }
+    out
+}
+
+/// `Microsoft.WindowsTerminal_8wekyb3d8bbwe` reads as `WindowsTerminal`.
+pub fn package_name(p: str) -> str {
+    let to = p.find("_") ?? p.len()
+    let s = p[0..to].clone()
+    let from: u64 = 0
+    for i in 0..s.len() { if s.byte(i) == '.' { from = i + 1 } }
+    s[from..s.len()].clone()
+}

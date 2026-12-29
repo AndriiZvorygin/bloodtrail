@@ -1,0 +1,174 @@
+/// Pure logic: parsing, grouping and shares. No system calls, so all of it runs in tests.
+namespace bloodtrail.model
+
+pub struct Proc {
+    pub pid: u32
+    pub ppid: u32 = 0
+    pub created: u64 = 0
+    pub cpu: u64 = 0
+    pub private_ws: u64 = 0
+    pub name: str = ""
+    /// `.None` when the system will not say, which is normal for protected processes.
+    pub path: Option<str> = .None
+    /// Who it runs for: a session on Windows, a user on a Mac.
+    pub session: u32 = 0
+    /// False if the system hides its memory and CPU from us.
+    pub readable: bool = true
+}
+
+@derive(Eq)
+pub struct Conn {
+    pub pid: u32
+    pub addr: str
+    pub port: u16
+}
+
+@derive(Copy, Eq)
+pub enum Use {
+    /// The record could not be read.
+    Unknown
+    /// The system holds no record of a use.
+    NoRecord
+    InUse
+    Last(u64)
+}
+
+pub struct Consent { pub id: str, pub start: Option<u64>, pub stop: Option<u64> }
+
+/// One process inside an app.
+pub struct Member { pub pid: u32, pub name: str, pub mem: u64, pub cpu: u64, pub created: u64 = 0 }
+
+pub struct App {
+    pub key: str
+    pub name: str
+    pub path: str
+    pub mem: u64 = 0
+    /// Busy time since the previous sample, 100 ns units.
+    pub cpu: u64 = 0
+    pub procs: u64 = 0
+    pub started: u64 = 0
+    pub paths: Vec<str> = []
+    pub members: Vec<Member> = []
+    pub conns: Vec<Conn> = []
+    /// Distinct remote addresses. `.None` if a TCP table could not be read.
+    pub servers: Option<u64> = .None
+    pub mic: Use = .Unknown
+    pub cam: Use = .Unknown
+    /// Why this app must not be closed from here. Empty if it may be.
+    pub guard: str = ""
+}
+
+pub fn distinct(conns: Vec<Conn>) -> u64 {
+    let s: Set<str> = Set.new()
+    for c in conns { let _ = s.insert(c.addr.clone()) }
+    s.len()
+}
+
+/// Groups processes into apps. `prev` maps pid and start time to earlier CPU time.
+pub fn group(ps: Vec<Proc>, root: str, prev: Map<str, u64>) -> Vec<App> {
+    let own = owners(ps, root)
+    let ix: Map<str, u64> = Map.new()
+    let apps: Vec<App> = []
+    for i in 0..ps.len() {
+        let .Some(root) = own[i] else { continue }
+        let path = ps[root].path.clone().unwrap_or("")
+        let key = app_key(path)
+        let at = if ix.lookup(key) is .Some(v) { v } else {
+            let n = apps.len()
+            ix.insert(key.clone(), n)
+            apps.push(App { key: key.clone(), name: stem(path), path: path.clone(), started: ps[root].created })
+            n
+        }
+        let p = ps[i].path.clone()
+        let used = cpu_delta(ps[i], prev)
+        let ws = ps[i].private_ws
+        let born = ps[i].created
+        apps[at].mem += ws
+        apps[at].cpu += used
+        apps[at].procs += 1
+        apps[at].members.push(Member { pid: ps[i].pid, name: ps[i].name.clone(), mem: ws, cpu: used, created: born })
+        if born < apps[at].started { apps[at].started = born }
+        if p is .Some(s) { if !apps[at].paths.contains(s) { apps[at].paths.push(s.clone()) } }
+    }
+    apps
+}
+
+pub fn cpu_key(p: Proc) -> str { "${p.pid}:${p.created}" }
+
+fn cpu_delta(p: Proc, prev: Map<str, u64>) -> u64 {
+    let before = prev.lookup(cpu_key(p)).unwrap_or(0)
+    if p.cpu > before { p.cpu - before } else { 0 }
+}
+
+/// Marks the apps that must not be closed. `me` is this program's pid.
+pub fn guard(mut apps: Vec<App>, ps: Vec<Proc>, me: u32) {
+    let home: Map<u32, u32> = Map.new()
+    for p in ps { home.insert(p.pid, p.session) }
+    let mine = home.lookup(me)
+    for a in 0..apps.len() {
+        let why = if apps[a].members.is_empty() { "its processes are unknown" } else { "" }
+        for m in apps[a].members {
+            let at = home.lookup(m.pid)
+            if m.pid == me { why = "BLOOD TRAIL runs inside it"; break }
+            if is_vital(m.name) { why = "part of it belongs to ${bloodtrail.sys.SYSTEM}"; break }
+            if at.is_none() || mine.is_none() { why = "${bloodtrail.sys.SYSTEM} will not say who runs it"; break }
+            if at != mine { why = "it runs as a service or for another user"; break }
+        }
+        apps[a].guard = move why
+    }
+}
+
+/// Assigns connections to apps; what is left belongs to the system and other.
+pub fn attach_conns(mut apps: Vec<App>, ps: Vec<Proc>, root: str, conns: Vec<Conn>, complete: bool) {
+    let own = owners(ps, root)
+    let by_pid: Map<u32, str> = Map.new()
+    for i in 0..ps.len() {
+        if own[i] is .Some(r) { by_pid.insert(ps[i].pid, app_key(ps[r].path.clone().unwrap_or(""))) }
+    }
+    for a in 0..apps.len() {
+        for c in conns {
+            if by_pid.get_view(c.pid) is .Some(k) {
+                if k.clone() == apps[a].key { apps[a].conns.push(Conn { pid: c.pid, addr: c.addr.clone(), port: c.port }) }
+            }
+        }
+        apps[a].servers = if complete { .Some(distinct(apps[a].conns)) } else { .None }
+    }
+}
+
+pub fn bytes_text(n: u64) -> str {
+    if n >= 1073741824 { return tenths(n, 1073741824, "GB") }
+    if n >= 1048576 { return "${(n + 524288) / 1048576} MB" }
+    if n >= 1024 { return "${(n + 512) / 1024} KB" }
+    "$n B"
+}
+
+fn tenths(n: u64, unit: u64, name: str) -> str {
+    let t = (n * 10 + unit / 2) / unit
+    "${t / 10}.${t % 10} $name"
+}
+
+/// Tenths of a percent, 0 to 1000.
+pub fn permille(part: u64, whole: u64) -> u64 {
+    if whole == 0 { return 0 }
+    std.num.min((part * 1000 + whole / 2) / whole, 1000)
+}
+
+pub fn pct_text(pm: u64) -> str { "${pm / 10}.${pm % 10}%" }
+
+pub fn use_text(u: Use, now: u64) -> str {
+    match u {
+        .Unknown => "unknown"
+        .NoRecord => "no record"
+        .InUse => "IN USE NOW"
+        .Last(t) => ago(t, now)
+    }
+}
+
+pub fn ago(t: u64, now: u64) -> str {
+    if t > now { return "just now" }
+    let s = (now - t) / 10000000
+    if s < 60 { return "just now" }
+    if s < 3600 { return "${s / 60} min ago" }
+    if s < 86400 { return "${s / 3600} h ago" }
+    "${s / 86400} d ago"
+}

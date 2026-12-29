@@ -1,0 +1,48 @@
+# Builds the Mac version, then runs it on both kinds of Mac and compares its numbers with macOS's own tools.
+name: mac
+on: { push: { branches: [main], paths: [shared/**, macos/**, assets/**, .github/workflows/mac.yml] }, workflow_dispatch: {} }
+permissions: { contents: read }
+concurrency: { group: mac, cancel-in-progress: true }
+jobs:
+  build:
+    runs-on: macos-15
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - name: Blood 0.0.25
+        run: |
+          f=blood-0.0.25-macos-arm64.tar.gz
+          curl -fsSLo "$RUNNER_TEMP/$f" "https://github.com/anomalyco/blood/releases/download/v0.0.25/$f"
+          echo "d480f13c805a11a829297fd5dcc9cb0cef71fbcbbacae87725dd3edaabdbe566  $RUNNER_TEMP/$f" | shasum -a 256 -c
+          mkdir "$RUNNER_TEMP/blood"; tar -xzf "$RUNNER_TEMP/$f" -C "$RUNNER_TEMP/blood"
+          b=$(find "$RUNNER_TEMP/blood" -type f -name blood -perm +111 | head -1); dirname "$b" >> "$GITHUB_PATH"; "$b" --version
+      - run: bash macos/build.sh test
+      - run: bash macos/build.sh release
+      - run: cd out/macos/dist && tar -czf mac.tgz BloodTrail-mac.zip bt
+      - uses: actions/upload-artifact@v4
+        with: { name: mac, path: out/macos/dist/mac.tgz, retention-days: 14 }
+  try:
+    needs: build
+    strategy: { fail-fast: false, matrix: { os: [macos-15, macos-15-intel] } }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { name: mac, path: out/macos/dist }
+      - run: cd out/macos/dist && tar -xzf mac.tgz && ditto -x -k BloodTrail-mac.zip . && codesign --verify --strict BloodTrail.app && uname -m
+      - name: Report
+        run: out/macos/dist/bt
+      - name: Compare with macOS
+        run: bash macos/tools/verify.sh
+      - name: Window
+        run: |
+          open -n out/macos/dist/BloodTrail.app; sleep 8; p=$(pgrep -x BloodTrail)
+          screencapture -x window.png || true
+          ps -o pid,rss,time,etime -p "$p"; footprint "$p" | head -4 || true; sleep 10; ps -o time,etime -p "$p"
+          osascript -e 'tell application id "io.github.bloodtrail" to quit' || true
+      - if: always()
+        run: ls ~/Library/Logs/DiagnosticReports 2>/dev/null | grep -i blood && cat ~/Library/Logs/DiagnosticReports/BloodTrail* | head -150 || true
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with: { name: "window-${{ matrix.os }}", path: window.png, if-no-files-found: ignore, retention-days: 7 }

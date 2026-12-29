@@ -1,0 +1,43 @@
+/// When Windows last saw an app use the microphone or the camera.
+namespace bloodtrail.scan
+
+fn uses(mut apps: Vec<bloodtrail.model.App>) needs { bloodtrail.sys.Sys } {
+    let mic = consents("microphone")
+    let cam = consents("webcam")
+    for i in 0..apps.len() {
+        let m = bloodtrail.model.last_use(apps[i], mic)
+        let c = bloodtrail.model.last_use(apps[i], cam)
+        apps[i].mic = m
+        apps[i].cam = c
+    }
+}
+
+pub fn consents(what: str) -> Option<Vec<bloodtrail.model.Consent>> needs { bloodtrail.sys.Sys } {
+    let base = "SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\CapabilityAccessManager\\ConsentStore\\$what"
+    let out: Vec<bloodtrail.model.Consent> = []
+    if !consent_level(base, false, mut out) { return .None }
+    if !consent_level("$base\\NonPackaged", true, mut out) { return .None }
+    .Some(move out)
+}
+
+/// Reads one level. A missing key is an empty level; only a refused one is a failure.
+fn consent_level(path: str, desktop: bool, mut out: Vec<bloodtrail.model.Consent>) -> bool needs { bloodtrail.sys.Sys } {
+    let h = match bloodtrail.sys.key(bloodtrail.sys.HKCU, path) {
+        .Open(h) => h
+        .Missing => { return true }
+        .Denied => { return false }
+    }
+    for name in bloodtrail.sys.subkeys(h) {
+        if name == "NonPackaged" { continue }
+        if bloodtrail.sys.key(bloodtrail.sys.HKCU, "$path\\$name") is .Open(k) {
+            let id = if desktop { bloodtrail.model.norm(name.replace("#", "\\")) } else { std.text.lower(name) }
+            let start = bloodtrail.sys.query_u64(k, "LastUsedTimeStart")
+            let stop = bloodtrail.sys.query_u64(k, "LastUsedTimeStop")
+            // Neither value: permission was set, but the device was never used.
+            if start.is_some() || stop.is_some() { out.push(bloodtrail.model.Consent { id: move id, start, stop }) }
+            bloodtrail.sys.close(k)
+        }
+    }
+    bloodtrail.sys.close(h)
+    true
+}

@@ -1,0 +1,203 @@
+namespace bloodtrail.model
+
+fn put(mut b: Vec<u8>, at: u64, v: u64, n: u64) { for i in 0..n { b[at + i] = ((v >> (i * 8)) & 255).to_u8() } }
+
+/// One 256-byte process entry followed by its name.
+fn entry(mut b: Vec<u8>, at: u64, base: u64, next: u64, pid: u64, ppid: u64, ws: u64, name: str) {
+    put(mut b, at, next, 4)
+    put(mut b, at + 8, ws, 8)
+    put(mut b, at + 32, pid * 10, 8)
+    put(mut b, at + 40, 5, 8)
+    put(mut b, at + 48, 7, 8)
+    put(mut b, at + 56, name.len() * 2, 2)
+    put(mut b, at + 64, base + at + 256, 8)
+    put(mut b, at + 80, pid, 8)
+    put(mut b, at + 88, ppid, 8)
+    for i in 0..name.len() { b[at + 256 + i * 2] = name.byte(i) }
+}
+
+test "process list is read with names, memory and cpu" {
+    let b = Vec.filled<u8>(640, 0)
+    entry(mut b, 0, 4096, 320, 10, 4, 999, "a.exe")
+    entry(mut b, 320, 4096, 0, 11, 10, 5000000000, "b.exe")
+    let ps = parse_procs(b.view_of(), 4096)
+    assert ps.len() == 2
+    assert ps[0].name == "a.exe" && ps[0].pid == 10 && ps[0].cpu == 12
+    assert ps[1].name == "b.exe" && ps[1].ppid == 10 && ps[1].private_ws == 5000000000
+}
+
+test "a cut or damaged process list stops without reading past the end" {
+    let b = Vec.filled<u8>(300, 0)
+    entry(mut b, 0, 4096, 256, 10, 4, 1, "a")
+    put(mut b, 64, 99999999, 8)
+    let ps = parse_procs(b.view_of(), 4096)
+    assert ps.len() == 1 && ps[0].name == ""
+    assert parse_procs([], 0).len() == 0
+}
+
+fn row4(mut b: Vec<u8>, i: u64, state: u64, a: [u8; 4], port: u64, pid: u64) {
+    let r = 4 + i * 24
+    put(mut b, r, state, 4)
+    for k in 0..4u64 { b[r + 12 + k] = a[k] }
+    b[r + 16] = (port >> 8).to_u8()
+    b[r + 17] = (port & 255).to_u8()
+    put(mut b, r + 20, pid, 4)
+}
+
+test "ipv4 keeps established remote connections only" {
+    let b = Vec.filled<u8>(100, 0)
+    put(mut b, 0, 4, 4)
+    row4(mut b, 0, 5, [8, 8, 4, 4], 443, 7)
+    row4(mut b, 1, 5, [127, 0, 0, 1], 443, 7)
+    row4(mut b, 2, 2, [0, 0, 0, 0], 0, 7)
+    row4(mut b, 3, 8, [1, 1, 1, 1], 443, 7)
+    let c = parse_tcp4(b.view_of())
+    assert c.len() == 1 && c[0].addr == "8.8.4.4" && c[0].port == 443 && c[0].pid == 7
+    // A count larger than the buffer must not read outside it.
+    put(mut b, 0, 5000, 4)
+    assert parse_tcp4(b.view_of()).len() == 1
+}
+
+fn row6(mut b: Vec<u8>, i: u64, g: [u64; 8]) {
+    let r = 4 + i * 56
+    for k in 0..8u64 {
+        b[r + 24 + k * 2] = (g[k] >> 8).to_u8()
+        b[r + 25 + k * 2] = (g[k] & 255).to_u8()
+    }
+    b[r + 44] = 1
+    b[r + 45] = 187
+    put(mut b, r + 48, 5, 4)
+    put(mut b, r + 52, 9, 4)
+}
+
+test "ipv6 skips loopback in both forms and unwraps mapped ipv4" {
+    let b = Vec.filled<u8>(228, 0)
+    put(mut b, 0, 4, 4)
+    row6(mut b, 0, [0x2a00, 0x1450, 0x4010, 0xc05, 0, 0, 0, 0x5e])
+    row6(mut b, 1, [0, 0, 0, 0, 0, 0, 0, 1])
+    row6(mut b, 2, [0, 0, 0, 0, 0, 0xffff, 0x7f00, 1])
+    row6(mut b, 3, [0, 0, 0, 0, 0, 0xffff, 0x0808, 0x0404])
+    let c = parse_tcp6(b.view_of())
+    assert c.len() == 2
+    assert c[0].addr == "2a00:1450:4010:c05::5e" && c[0].port == 443 && c[0].pid == 9
+    assert c[1].addr == "8.8.4.4"
+}
+
+fn v6(g: [u64; 8]) -> str {
+    let b = Vec.filled<u8>(60, 0)
+    row6(mut b, 0, g)
+    v6_text(b.view_of(), 28)
+}
+
+test "ipv6 text" {
+    assert v6([0, 0, 0, 0, 0, 0, 0, 0]) == "::"
+    assert v6([0xfe80, 0, 0, 0, 0, 0, 0, 0]) == "fe80::"
+    assert v6([1, 0, 2, 0, 0, 3, 4, 5]) == "1:0:2::3:4:5"
+    assert v6([1, 2, 3, 4, 5, 6, 7, 8]) == "1:2:3:4:5:6:7:8"
+}
+
+fn proc(pid: u32, ppid: u32, created: u64, path: str, ws: u64) -> Proc {
+    Proc { pid, ppid, created, private_ws: ws, cpu: 100, name: "${stem(path)}.exe", path: if path == "" { .None } else { .Some(path.clone()) } }
+}
+
+fn family() -> Vec<Proc> {
+    [
+        proc(100, 1, 1, "C:\\Windows\\explorer.exe", 50)
+        proc(200, 100, 2, "C:\\P\\Chrome\\chrome.exe", 10)
+        proc(201, 200, 3, "C:\\P\\Chrome\\chrome.exe", 20)
+        proc(202, 201, 4, "C:\\Windows\\System32\\conhost.exe", 3)
+        proc(300, 100, 5, "C:\\P\\Steam\\steam.exe", 7)
+        proc(301, 300, 6, "C:\\P\\Steam\\steamapps\\common\\G\\g.exe", 900)
+        proc(400, 200, 1, "C:\\P\\Old\\old.exe", 1)
+        proc(500, 100, 9, "", 77)
+    ]
+}
+
+test "children join their app; games, reused pids and Windows do not" {
+    let ps = family()
+    let apps = group(ps, "c:\\windows", Map.new())
+    assert apps.len() == 4
+    assert apps[0].name == "chrome" && apps[0].procs == 3 && apps[0].mem == 33
+    assert apps[1].name == "steam" && apps[1].mem == 7
+    assert apps[2].name == "g" && apps[2].mem == 900
+    assert apps[3].name == "old"
+}
+
+test "a loop of parents ends" {
+    let ps: Vec<Proc> = [proc(10, 11, 5, "C:\\a\\a.exe", 1), proc(11, 10, 5, "C:\\b\\b.exe", 1)]
+    assert owners(ps, "c:\\windows").len() == 2
+}
+
+test "cpu counts only what was used since the last sample" {
+    let prev: Map<str, u64> = Map.new()
+    prev.insert("200:2", 60)
+    prev.insert("201:999", 60)
+    let apps = group(family(), "c:\\windows", prev)
+    // 40 for the known process, 100 each for two new ones: a reused pid is a new process.
+    assert apps[0].cpu == 240
+}
+
+test "servers are distinct addresses, and unknown when a table is missing" {
+    let ps = family()
+    let apps = group(ps, "c:\\windows", Map.new())
+    let conns: Vec<Conn> = [
+        Conn { pid: 200, addr: "1.1.1.1", port: 443 }, Conn { pid: 201, addr: "1.1.1.1", port: 80 },
+        Conn { pid: 201, addr: "2.2.2.2", port: 443 }, Conn { pid: 100, addr: "3.3.3.3", port: 443 },
+    ]
+    attach_conns(mut apps, ps, "c:\\windows", conns, true)
+    assert apps[0].servers == .Some(2) && apps[0].conns.len() == 3 && apps[1].servers == .Some(0)
+    let partial = group(ps, "c:\\windows", Map.new())
+    attach_conns(mut partial, ps, "c:\\windows", conns, false)
+    assert partial[0].servers.is_none()
+}
+
+fn app(path: str) -> App { App { key: "", name: "", path: path.clone(), started: 100, paths: [path.clone()] } }
+fn note(id: str, a: Option<u64>, b: Option<u64>) -> Option<Vec<Consent>> { .Some([Consent { id: id.clone(), start: a, stop: b }]) }
+
+test "device use tells unknown, none, past and live apart" {
+    let d = app("C:\\U\\Discord\\app-1.0.9\\Discord.exe")
+    let id = "c:\\u\\discord\\*\\discord.exe"
+    assert last_use(d, .None) == .Unknown
+    assert last_use(d, .Some([])) == .NoRecord
+    assert last_use(d, note(id, .Some(120), .Some(130))) == .Last(130)
+    assert last_use(d, note(id, .Some(120), .Some(0))) == .InUse
+    // Began before this run of the app: it crashed, it is not listening.
+    assert last_use(d, note(id, .Some(50), .Some(0))) == .Last(50)
+    assert last_use(d, note(id, .Some(120), .None)) == .Unknown
+    assert last_use(app("C:\\x\\y.exe"), note(id, .Some(120), .Some(130))) == .NoRecord
+}
+
+test "store apps match by package family" {
+    let p = "C:\\Program Files\\WindowsApps\\Mic.Cam_1.2.3.0_x64__8wek\\Cam.exe"
+    assert package_family(p) == .Some("mic.cam_8wek")
+    assert package_family("C:\\x\\y.exe").is_none()
+    assert last_use(app(p), note("mic.cam_8wek", .Some(1), .Some(2))) == .Last(2)
+}
+
+test "names and version folders" {
+    assert stem("C:\\a\\Chrome.EXE") == "Chrome" && stem("x") == "x" && stem("") == ""
+    assert norm("C:\\D\\app-1.2.3\\X.exe") == "c:\\d\\*\\x.exe"
+    assert norm("C:\\D\\143.0.1\\X.exe") == "c:\\d\\*\\x.exe"
+    assert norm("C:\\D\\v2\\X.exe") == "c:\\d\\v2\\x.exe"
+}
+
+test "number text" {
+    assert bytes_text(0) == "0 B" && bytes_text(1536) == "2 KB" && bytes_text(2147483648) == "2.0 GB"
+    assert permille(1, 3) == 333 && permille(5, 0) == 0 && permille(9, 3) == 1000
+    assert pct_text(345) == "34.5%"
+    assert ago(0, 36000000000) == "1 h ago" && ago(9, 1) == "just now"
+    assert use_text(.Unknown, 1) == "unknown"
+}
+
+fn one(pid: u32, name: str, session: u32) -> Proc { Proc { pid, created: 1, name: name.clone(), session, path: .Some("C:\\p$pid\\$name") } }
+
+test "apps that must stay open are guarded" {
+    let ps: Vec<Proc> = [one(10, "game.exe", 1), one(11, "svc.exe", 0), one(12, "me.exe", 1), one(13, "lsass.exe", 1), one(14, "other.exe", 2)]
+    let apps = group(ps, "c:\\windows", Map.new())
+    guard(mut apps, ps, 12)
+    assert apps.len() == 5
+    for a in apps { assert a.guard.is_empty() == (a.name == "game") }
+    // Not knowing our own session means nothing may be closed.
+    guard(mut apps, ps, 999)
+    for a in apps { assert !a.guard.is_empty() }
+}

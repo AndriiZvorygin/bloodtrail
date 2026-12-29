@@ -1,0 +1,178 @@
+/// How Windows lists processes and connections, and which processes make up one app.
+namespace bloodtrail.model
+
+/// One app is one program file, whatever its version folder.
+pub fn app_key(path: str) -> str { norm(path) }
+
+/// Reads the SYSTEM_PROCESS_INFORMATION list. Stops at the first entry that does not fit.
+pub fn parse_procs(b: [u8], base: u64) -> Vec<Proc> {
+    let out: Vec<Proc> = []
+    let at: u64 = 0
+    while at + 256 <= b.len {
+        let next = std.bytes.load_u32_le(b, at).to_u64()
+        let name_len = std.bytes.load_u16_le(b, at + 56).to_u64()
+        let name_ptr = std.bytes.load_u64_le(b, at + 64)
+        let name = if name_ptr >= base && name_ptr - base + name_len <= b.len && name_len > 0 {
+            bloodtrail.sys.text_at(b, name_ptr - base, name_len)
+        } else { "" }
+        out.push(Proc {
+            pid: std.bytes.load_u32_le(b, at + 80)
+            ppid: std.bytes.load_u32_le(b, at + 88)
+            created: std.bytes.load_u64_le(b, at + 32)
+            cpu: std.bytes.load_u64_le(b, at + 40) + std.bytes.load_u64_le(b, at + 48)
+            private_ws: std.bytes.load_u64_le(b, at + 8)
+            name: move name
+            session: std.bytes.load_u32_le(b, at + 100)
+        })
+        if next < 256 { break }
+        at += next
+    }
+    out
+}
+
+/// Established connections to other machines. Loopback and unset addresses are skipped.
+pub fn parse_tcp4(b: [u8]) -> Vec<Conn> {
+    let out: Vec<Conn> = []
+    if b.len < 4 { return out }
+    let n = std.bytes.load_u32_le(b, 0).to_u64()
+    for i in 0..n {
+        let r = 4 + i * 24
+        if r + 24 > b.len { break }
+        if std.bytes.load_u32_le(b, r) == 5 && v4_outside(b, r + 12) {
+            out.push(Conn { pid: std.bytes.load_u32_le(b, r + 20), addr: v4_text(b, r + 12), port: port_be(b, r + 16) })
+        }
+    }
+    out
+}
+
+pub fn parse_tcp6(b: [u8]) -> Vec<Conn> {
+    let out: Vec<Conn> = []
+    if b.len < 4 { return out }
+    let n = std.bytes.load_u32_le(b, 0).to_u64()
+    for i in 0..n {
+        let r = 4 + i * 56
+        if r + 56 > b.len { break }
+        if std.bytes.load_u32_le(b, r + 48) != 5 { continue }
+        let a = r + 24
+        let pid = std.bytes.load_u32_le(b, r + 52)
+        let port = port_be(b, r + 44)
+        if mapped_v4(b, a) {
+            if v4_outside(b, a + 12) { out.push(Conn { pid, addr: v4_text(b, a + 12), port }) }
+        } else {
+            let s = v6_text(b, a)
+            if s != "::1" && s != "::" { out.push(Conn { pid, addr: move s, port }) }
+        }
+    }
+    out
+}
+
+pub fn stem(path: str) -> str {
+    let from: u64 = 0
+    for i in 0..path.len() { if path.byte(i) == '\\' { from = i + 1 } }
+    let file = path[from..path.len()].clone()
+    if std.text.ascii_lower_str(file).ends_with(".exe") { file[0..file.len() - 4].clone() } else { file }
+}
+
+/// Lower case, with version folders replaced, so `app-1.0.9\X.exe` still matches after an update.
+pub fn norm(path: str) -> str {
+    let parts = std.text.lower(path).split("\\")
+    let out: Vec<str> = []
+    for p in parts { out.push(if is_version(p) { "*" } else { p.clone() }) }
+    std.text.join(out, "\\")
+}
+
+fn is_version(p: str) -> bool {
+    let s = if p.starts_with("app-") { p[4..p.len()].clone() } else { p.clone() }
+    let dots: u64 = 0
+    for i in 0..s.len() {
+        let c = s.byte(i)
+        if c == '.' { dots += 1 } else { if c < '0' || c > '9' { return false } }
+    }
+    dots > 0 && s.byte(0) != '.'
+}
+
+/// `...\WindowsApps\Name_1.2.3_x64__hash\app.exe` gives the family `name_hash`.
+pub fn package_family(path: str) -> Option<str> {
+    let low = std.text.lower(path)
+    let at = low.find("\\windowsapps\\") catch { NotFound => { return .None } }
+    let from = at + 13
+    let to = low.find_from("\\", from) catch { NotFound => { return .None } }
+    let full = low[from..to].clone()
+    let bits = full.split("_")
+    if bits.len() < 3 { return .None }
+    .Some("${bits[0]}_${bits[bits.len() - 1]}")
+}
+
+/// Processes that start everything else. Ancestry stops here, or every app would belong to Explorer.
+fn is_shell(name: str) -> bool {
+    match std.text.ascii_lower_str(name) {
+        "explorer.exe" | "services.exe" | "svchost.exe" | "wininit.exe" | "winlogon.exe" | "userinit.exe" | "sihost.exe" | "runtimebroker.exe" | "system" | "smss.exe" => true
+        _ => false
+    }
+}
+
+fn is_app(p: Proc, windir: str) -> bool {
+    let .Some(path) = p.path else { return false }
+    let low = std.text.lower(path)
+    !low.starts_with("$windir\\") && !low.contains("\\windows defender\\")
+}
+
+/// A game started by Steam is its own app, not part of Steam.
+fn stands_alone(p: Proc) -> bool {
+    if p.path is .Some(path) { std.text.lower(path).contains("\\steamapps\\common\\") } else { false }
+}
+
+/// For each process, the index of the app it belongs to: its topmost ancestor that is not part of Windows.
+pub fn owners(ps: Vec<Proc>, windir: str) -> Vec<Option<u64>> {
+    let ix: Map<u32, u64> = Map.new()
+    for i in 0..ps.len() { ix.insert(ps[i].pid, i) }
+    let out: Vec<Option<u64>> = []
+    for i in 0..ps.len() {
+        let best: Option<u64> = .None
+        let cur = i
+        let depth: u64 = 0
+        while depth < 64 {
+            if is_shell(ps[cur].name) { break }
+            if is_app(ps[cur], windir) { best = .Some(cur) }
+            if stands_alone(ps[cur]) { break }
+            let .Some(up) = ix.lookup(ps[cur].ppid) else { break }
+            // A parent younger than its child means the pid was reused.
+            if up == cur || ps[up].created > ps[cur].created || ps[up].pid <= 4 { break }
+            cur = up
+            depth += 1
+        }
+        out.push(best)
+    }
+    out
+}
+
+/// Closing any of these takes Windows or its protection down.
+fn is_vital(name: str) -> bool {
+    match std.text.ascii_lower_str(name) {
+        "csrss.exe" | "lsass.exe" | "lsaiso.exe" | "dwm.exe" | "fontdrvhost.exe" | "logonui.exe" | "msmpeng.exe" | "securityhealthservice.exe" | "securityhealthsystray.exe" | "registry" => true
+        _ => is_shell(name) || name.is_empty()
+    }
+}
+
+/// The newest use recorded for any program file of the app.
+/// A missing end time only means "in use" if it began while the app was running; a crash leaves it unset too.
+pub fn last_use(app: App, store: Option<Vec<Consent>>) -> Use {
+    let .Some(all) = store else { return .Unknown }
+    let ids: Vec<str> = []
+    for p in app.paths {
+        ids.push(norm(p))
+        if package_family(p) is .Some(f) { ids.push(move f) }
+    }
+    let best: Use = .NoRecord
+    let best_t: u64 = 0
+    for c in all {
+        if !ids.contains(c.id) { continue }
+        let .Some(start) = c.start else { if best is .NoRecord { best = .Unknown }; continue }
+        let .Some(stop) = c.stop else { if best is .NoRecord { best = .Unknown }; continue }
+        if start == 0 && stop == 0 { continue }
+        if stop == 0 && start >= app.started { return .InUse }
+        let t = std.num.max(start, stop)
+        if t > best_t { best = .Last(t); best_t = t }
+    }
+    best
+}

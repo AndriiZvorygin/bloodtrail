@@ -1,0 +1,1430 @@
+/// The window. All positions are on a 1280 by 800 sheet that scales as one piece.
+namespace bloodtrail.app
+
+@derive(Copy, Eq) pub enum Page { Trail, Tasks, Junk, Startup, Autopsy, Kind }
+@derive(Copy, Eq) pub enum Hit { Nothing, Tab(u64), Memory, Cpu, App(u64), Kind(u64), Item(u64), Row(u64), Sort(u64), Rest, Back, Shut(u64), Yes, No }
+@derive(Copy, Eq) pub enum Msg { Hover(Hit), Click(Hit), Scroll(i64), Step(i64), Open }
+
+/// One coloured part of the iris.
+pub struct Part { pub key: str, pub amount: f64 }
+
+/// What the iris shows: parts of a whole, biggest first, and how much of the whole is taken.
+pub struct Dial { pub whole: f64 = 0.0, pub used: f64 = 0.0, pub parts: Vec<Part> = [] }
+
+/// The question or answer on top of the page.
+@derive(Copy, Eq) pub enum Ask { Nothing, Close, Force, Waiting, Closed, Stuck, Switch, Fixed, Failed }
+/// What the main loop has to do in the system next. Only a yes in the window sets the last three.
+@derive(Copy, Eq) pub enum Wish { Nothing, Look, Close, Force, Switch }
+
+pub struct Dialog {
+    pub ask: Ask = .Nothing
+    /// The app's key or the startup entry's id, and its name.
+    pub key: str = ""
+    pub name: str = ""
+    pub mem: u64 = 0
+    /// Exactly the processes that were shown.
+    pub targets: Vec<bloodtrail.act.Target> = []
+    pub windows: Option<u64> = .None
+    pub done: bloodtrail.act.Done = bloodtrail.act.Done {}
+    pub left: u64 = 0
+    /// Switch the startup entry on rather than off.
+    pub turn_on: bool = false
+    /// When it appeared, in ms. It takes a yes only a moment later, so a double click cannot confirm.
+    pub since: Option<u64> = .None
+    pub ready: bool = false
+}
+
+pub struct State {
+    pub dialog: Dialog = Dialog {}
+    pub wish: Wish = .Nothing
+    /// The startup list should be read again.
+    pub relist: bool = false
+    pub art: bloodtrail.art.Art = bloodtrail.art.Art {}
+    pub snap: bloodtrail.scan.Snapshot
+    /// Biggest first for the chosen gauge.
+    pub order: Vec<u64> = []
+    pub page: Page = .Trail
+    pub cpu: bool = false
+    pub hover: str = ""
+    pub hover_rest: bool = false
+    pub picked: str = ""
+    pub scroll: u64 = 0
+    /// Where Back leads from an autopsy.
+    pub origin: Page = .Trail
+    /// Tasks: the column that sorts, and the app whose processes are listed.
+    pub sort: u64 = 2
+    pub open: str = ""
+    /// Milliseconds since the current page opened; drives the opening motion.
+    pub age: u64 = 0
+    pub fresh: bool = true
+    pub junk: Vec<bloodtrail.junk.Item> = []
+    pub junk_on: bool = false
+    pub junk_done: bool = false
+    pub startup: Vec<bloodtrail.startup.Item> = []
+    pub self_mem: Option<u64> = .None
+}
+
+const PI: f32 = 3.14159265
+const A0: f32 = 2.35619449
+const SPAN: f32 = 4.71238898
+/// The eye's centre and the radius of its pupil.
+const CX: f32 = 800.0
+const CY: f32 = 370.0
+const R0: f32 = bloodtrail.art.PUPIL
+const COL_X: f32 = 32.0
+const COL_W: f32 = 246.0
+const LINE_H: f32 = 20.0
+pub const OPENING_MS: u64 = 1700
+
+fn bone() -> ui.Color { ui.Color.srgb(222, 214, 200, 1.0) }
+fn dim() -> ui.Color { ui.Color.srgb(138, 132, 123, 1.0) }
+fn line() -> ui.Color { ui.Color.srgb(53, 49, 46, 1.0) }
+fn red() -> ui.Color { ui.Color.srgb(211, 18, 42, 1.0) }
+fn back() -> ui.Color { ui.Color.srgb(10, 9, 9, 1.0) }
+
+/// How the sheet sits in the window.
+@derive(Copy)
+pub struct Sheet { pub k: f32, pub x: f32, pub y: f32 }
+
+pub fn sheet(w: f32, h: f32) -> Sheet {
+    let k = std.num.min(w / 1280.0, h / 800.0)
+    let k2: f32 = if k > 0.1 { k } else { 0.1 }
+    Sheet { k: k2, x: std.num.max((w - 1280.0 * k2) / 2.0, 0.0), y: std.num.max((h - 800.0 * k2) / 2.0, 0.0) }
+}
+
+/// Eased progress from 0 to 1 for a movement starting at `from` ms and lasting `len` ms.
+pub fn ease(age: u64, from: u64, len: u64) -> f32 {
+    if age >= from + len { return 1.0 }
+    if age <= from { return 0.0 }
+    let t = 1.0 - (age - from).to_f32() / len.to_f32()
+    1.0 - t * t * t
+}
+
+fn amount(a: bloodtrail.model.App, cpu: bool) -> u64 { if cpu { a.cpu } else { a.mem } }
+
+/// The gauge's full scale and how much of it is used.
+pub fn totals(s: State) -> Option<(u64, u64)> {
+    let whole = if s.cpu { s.snap.cpu_total } else { s.snap.mem_total }
+    let used = if s.cpu { s.snap.cpu_busy } else { s.snap.mem_used }
+    let .Some(w) = whole else { return .None }
+    let .Some(u) = used else { return .None }
+    if w == 0 { return .None }
+    .Some((w, u))
+}
+
+pub fn arrange(mut s: State) {
+    let cpu = s.cpu
+    let keys: Vec<(u64, u64)> = []
+    for i in 0..s.snap.apps.len() { keys.push((amount(s.snap.apps[i], cpu), i)) }
+    keys.sort_by { a, b => b.0.cmp(a.0) }
+    s.order.clear()
+    for k in keys { s.order.push(k.1) }
+}
+
+/// The app with the most servers, as an index into the snapshot.
+pub fn talker(s: State) -> Option<u64> {
+    let best: Option<u64> = .None
+    let most: u64 = 0
+    for i in 0..s.snap.apps.len() {
+        let n = s.snap.apps[i].servers.unwrap_or(0)
+        if n > most { most = n; best = .Some(i) }
+    }
+    best
+}
+
+pub fn index_of(s: State, key: str) -> Option<u64> {
+    for i in 0..s.snap.apps.len() { if s.snap.apps[i].key == key { return .Some(i) } }
+    .None
+}
+
+fn in_box(x: f32, y: f32, l: f32, t: f32, w: f32, h: f32) -> bool { x >= l && x < l + w && y >= t && y < t + h }
+
+/// Apps listed on the first screen at once.
+pub const ROWS: u64 = 5
+/// Startup names listed at once: five columns of four.
+pub const NAMES: u64 = 20
+
+/// How far the list on this page can scroll.
+fn scroll_max(s: State) -> u64 {
+    match s.page {
+        .Trail => over(s.order.len(), ROWS)
+        .Startup => (over(s.startup.len(), NAMES) + 4) / 5
+        .Autopsy => if index_of(s, s.picked) is .Some(i) { over(s.snap.apps[i].conns.len(), FIT) } else { 0 }
+        .Kind => over(folders(s, s.picked).len(), FIT)
+        .Junk => 0
+        .Tasks => over(task_lines(s).len(), TASK_ROWS)
+    }
+}
+
+fn over(n: u64, fit: u64) -> u64 { if n > fit { n - fit } else { 0 } }
+
+/// The list position of the first shown entry, kept inside the list as things come and go.
+pub fn first_row(s: State) -> u64 { std.num.min(s.scroll, scroll_max(s)) }
+
+/// Scrolls just enough to show the highlighted app.
+fn reveal(mut s: State) {
+    if s.hover.is_empty() { return }
+    let from = first_row(s)
+    if s.page == .Tasks {
+        let lines = task_lines(s)
+        for r in 0..lines.len() {
+            if lines[r].0 >= s.snap.apps.len() || lines[r].1.is_some() || s.snap.apps[lines[r].0].key != s.hover { continue }
+            if r < from { s.scroll = r } else { if r >= from + TASK_ROWS { s.scroll = r + 1 - TASK_ROWS } }
+            return
+        }
+    }
+    if s.page != .Trail { return }
+    for r in 0..s.order.len() {
+        if s.snap.apps[s.order[r]].key != s.hover { continue }
+        if r < from { s.scroll = r } else { if r >= from + ROWS { s.scroll = r + 1 - ROWS } }
+        return
+    }
+}
+
+/// Kinds of junk, biggest first, as indexes into KINDS.
+pub fn kind_order(s: State) -> Vec<u64> {
+    let sums: Vec<(u64, u64)> = []
+    for i in 0..5u64 { sums.push((kind_sum(s.junk, KINDS[i]).0, i)) }
+    sums.sort_by { a, b => b.0.cmp(a.0) }
+    let out: Vec<u64> = []
+    for q in sums { out.push(q.1) }
+    out
+}
+
+/// Startup entries that run first, switched-off ones last.
+pub fn startup_order(s: State) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for off in [false, true] {
+        for i in 0..s.startup.len() { if (s.startup[i].on == .Some(false)) == off { out.push(i) } }
+    }
+    out
+}
+
+/// Folders of one kind of junk, biggest first, as indexes into `s.junk`.
+pub fn folders(s: State, kind: str) -> Vec<u64> {
+    let sums: Vec<(u64, u64)> = []
+    for i in 0..s.junk.len() { if s.junk[i].kind == kind { sums.push((s.junk[i].bytes.unwrap_or(0), i)) } }
+    sums.sort_by { a, b => b.0.cmp(a.0) }
+    let out: Vec<u64> = []
+    for q in sums { out.push(q.1) }
+    out
+}
+
+/// The iris of the current page. A whole of 0 means the values are unknown.
+pub fn dial(s: State) -> Dial {
+    let d = Dial {}
+    match s.page {
+        .Junk | .Kind => {
+            for i in kind_order(s) {
+                let b = kind_sum(s.junk, KINDS[i]).0.to_f64()
+                d.parts.push(Part { key: KINDS[i].clone(), amount: b })
+                d.whole += b
+            }
+            d.used = d.whole
+        }
+        .Startup => {
+            for i in startup_order(s) {
+                d.parts.push(Part { key: s.startup[i].name.clone(), amount: 1.0 })
+                d.whole += 1.0
+                if s.startup[i].on != .Some(false) { d.used += 1.0 }
+            }
+        }
+        _ => {
+            for i in s.order { d.parts.push(Part { key: s.snap.apps[i].key.clone(), amount: amount(s.snap.apps[i], s.cpu).to_f64() }) }
+            if totals(s) is .Some(t) { d.whole = t.0.to_f64(); d.used = t.1.to_f64() }
+        }
+    }
+    d
+}
+
+/// What is under a point of the sheet.
+pub fn hit(s: State, x: f32, y: f32) -> Hit {
+    if s.dialog.ask != .Nothing {
+        let w = words(s.dialog)
+        if !w.yes.is_empty() && in_box(x, y, 372.0, 476.0, 240.0, 50.0) { return .Yes }
+        if in_box(x, y, 652.0, 476.0, 240.0, 50.0) { return .No }
+        return .Nothing
+    }
+    if s.page == .Autopsy && in_box(x, y, 28.0, 734.0, 200.0, 38.0) && index_of(s, s.picked) is .Some(i) {
+        return if s.snap.apps[i].guard.is_empty() { .Shut(i) } else { .Nothing }
+    }
+    if in_box(x, y, 488.0, 8.0, 62.0, 34.0) { return .Tab(0) }
+    if in_box(x, y, 558.0, 8.0, 62.0, 34.0) { return .Tab(1) }
+    if in_box(x, y, 628.0, 8.0, 56.0, 34.0) { return .Tab(2) }
+    if in_box(x, y, 692.0, 8.0, 76.0, 34.0) { return .Tab(3) }
+    if s.page == .Autopsy || s.page == .Kind { return if in_box(x, y, 32.0, 56.0, 160.0, 34.0) { .Back } else { .Nothing } }
+    if s.page == .Tasks { return hit_tasks(s, x, y) }
+    if s.page == .Trail && in_box(x, y, 742.0, 474.0, 62.0, 26.0) { return .Memory }
+    if s.page == .Trail && in_box(x, y, 810.0, 474.0, 48.0, 26.0) { return .Cpu }
+    if x >= COL_X - 12.0 && x < COL_X - 12.0 + COL_W * 5.0 && y >= 694.0 {
+        let col = ((x - COL_X + 12.0) / COL_W).to_u64()
+        match s.page {
+            .Junk => { if s.junk.len() > 0 { return .Kind(kind_order(s)[col]) } }
+            .Startup => {
+                if y >= 706.0 && y < 706.0 + LINE_H * 4.0 {
+                    let at = first_row(s) * 5 + ((y - 706.0) / LINE_H).to_u64() * 5 + col
+                    if at < s.startup.len() { return .Item(startup_order(s)[at]) }
+                }
+            }
+            _ => { let at = first_row(s) + col; if at < s.order.len() { return .App(s.order[at]) } }
+        }
+        return .Nothing
+    }
+    segment(s, x, y)
+}
+
+/// Column starts of the task list: name, processes, memory, CPU, servers, then plain facts.
+const COLS: [f32; 5] = [32.0, 330.0, 440.0, 690.0, 830.0]
+const COL_ENDS: [f32; 5] = [320.0, 430.0, 680.0, 820.0, 910.0]
+const TASK_Y: f32 = 250.0
+const TASK_H: f32 = 26.0
+pub const TASK_ROWS: u64 = 20
+
+fn hit_tasks(s: State, x: f32, y: f32) -> Hit {
+    if y >= TASK_Y - 28.0 && y < TASK_Y { for i in 0..5u64 { if x >= COLS[i] - 12.0 && x < COL_ENDS[i] { return .Sort(i) } }; return .Nothing }
+    if x < 20.0 || x > 1260.0 || y < TASK_Y || y >= TASK_Y + TASK_H * TASK_ROWS.to_f32() { return .Nothing }
+    let lines = task_lines(s)
+    let at = first_row(s) + ((y - TASK_Y) / TASK_H).to_u64()
+    if at >= lines.len() || lines[at].0 >= s.snap.apps.len() { return .Nothing }
+    if x >= 1192.0 && lines[at].1.is_none() { return if s.snap.apps[lines[at].0].guard.is_empty() { .Shut(lines[at].0) } else { .Nothing } }
+    if x >= 1138.0 && lines[at].1.is_none() { return .App(lines[at].0) }
+    .Row(lines[at].0)
+}
+
+/// Apps in the task list's order.
+pub fn task_order(s: State) -> Vec<u64> {
+    let keys: Vec<(u64, u64)> = []
+    for i in 0..s.snap.apps.len() {
+        let a = s.snap.apps[i]
+        keys.push((match s.sort { 1 => a.procs, 2 => a.mem, 3 => a.cpu, 4 => a.servers.unwrap_or(0), _ => 0 }, i))
+    }
+    if s.sort == 0 { keys.sort_by { a, b => std.text.lower(s.snap.apps[a.1].name).cmp(std.text.lower(s.snap.apps[b.1].name)) } } else {
+        keys.sort_by { a, b => b.0.cmp(a.0) }
+    }
+    let out: Vec<u64> = []
+    for k in keys { out.push(k.1) }
+    out
+}
+
+/// The lines of the task list: an app, or one process of the opened app. The last line, numbered
+/// past the apps, is the system and everything else.
+pub fn task_lines(s: State) -> Vec<(u64, Option<u64>)> {
+    let out: Vec<(u64, Option<u64>)> = []
+    for i in task_order(s) {
+        out.push((i, .None))
+        if s.snap.apps[i].key != s.open { continue }
+        let inner: Vec<(u64, u64)> = []
+        for q in 0..s.snap.apps[i].members.len() { inner.push((if s.sort == 3 { s.snap.apps[i].members[q].cpu } else { s.snap.apps[i].members[q].mem }, q)) }
+        inner.sort_by { a, b => b.0.cmp(a.0) }
+        for q in inner { out.push((i, .Some(q.1))) }
+    }
+    out.push((s.snap.apps.len(), .None))
+    out
+}
+
+fn segment(s: State, x: f32, y: f32) -> Hit {
+    let dx = x - CX
+    let dy = y - CY
+    let d = dx * dx + dy * dy
+    if d > 290.0 * 290.0 || d < R0 * R0 { return .Nothing }
+    let a = std.f32.atan2(dy, dx)
+    while a < A0 { a += 2.0 * PI }
+    let q = dial(s)
+    let at = ((a - A0) / SPAN).to_f64() * q.whole
+    if q.whole <= 0.0 || at > q.whole { return .Nothing }
+    let sum: f64 = 0.0
+    for r in 0..q.parts.len() {
+        sum += q.parts[r].amount
+        if at < sum {
+            return match s.page {
+                .Junk => .Kind(kind_order(s)[r])
+                .Startup => .Item(startup_order(s)[r])
+                _ => .App(s.order[r])
+            }
+        }
+    }
+    if s.page == .Trail && at <= q.used { .Rest } else { .Nothing }
+}
+
+/// Places things on the sheet. Every item is its own box, padded to its position.
+fn text(mut v: ui.View<Msg>, mut n: u64, g: Sheet, x: f32, base: f32, size: f32, face: u8, ink: ui.Color, body: str) {
+    if body.is_empty() { return }
+    // Distance from the top of the line to the baseline, as a share of the size.
+    let up: f32 = if face == ui.FACE_USER { 1.009 } else { bloodtrail.sys.MONO_UP }
+    // Whole sixteenths of a point, as the text engine stores them, so widths agree.
+    let fit: f32 = if face == MONO { bloodtrail.sys.MONO_FIT } else { 1.0 }
+    let want = (size * fit * g.k * 16.0).to_u64().to_f32() / 16.0
+    let drawn = std.num.min(want, 240.0)
+    let st = v.style(ui.Style { color: .Some(ink), font: ui.Font { size_pt: drawn, face, explicit_face: true }, scale: want / drawn, anchor_x: 0.0, anchor_y: 0.0 })
+    let pad = ui.Insets { left: g.x + x * g.k, top: g.y + (base - up * size) * g.k, right: 0.0, bottom: 0.0 }
+    v.col_ix(n, ui.Box { pad }) { mut v => v.text("t", body, st) }
+    n += 1
+}
+
+const MONO: u8 = 17
+
+fn mono(mut v: ui.View<Msg>, mut n: u64, g: Sheet, x: f32, base: f32, size: f32, ink: ui.Color, body: str) {
+    text(mut v, mut n, g, x, base, size, MONO, ink, body)
+}
+
+pub fn letters(s: str) -> u64 {
+    let n: u64 = 0
+    for _c in s.chars() { n += 1 }
+    n
+}
+
+pub fn clip(s: str, max: u64) -> str {
+    if letters(s) <= max { return s.clone() }
+    let out = ""
+    let n: u64 = 0
+    for c in s.chars() { if n + 1 < max { out.push_char(c); n += 1 } }
+    out.push("~")
+    out
+}
+
+/// Bytes taken by the first `max` letters.
+pub fn prefix(s: str, max: u64) -> u64 {
+    let n: u64 = 0
+    let i: u64 = 0
+    while i < s.len() {
+        if s.is_char_boundary(i) { if n == max { return i }; n += 1 }
+        i += 1
+    }
+    s.len()
+}
+
+/// Width of monospaced text: every Consolas letter is 0.55 of the size.
+fn mono_w(s: str, size: f32) -> f32 { letters(s).to_f32() * size * 0.5498 }
+
+fn mono_mid(mut v: ui.View<Msg>, mut n: u64, g: Sheet, cx: f32, base: f32, size: f32, ink: ui.Color, body: str) {
+    mono(mut v, mut n, g, cx - mono_w(body, size) / 2.0, base, size, ink, body)
+}
+
+fn mono_end(mut v: ui.View<Msg>, mut n: u64, g: Sheet, right: f32, base: f32, size: f32, ink: ui.Color, body: str) {
+    mono(mut v, mut n, g, right - mono_w(body, size), base, size, ink, body)
+}
+
+fn big_w(mut v: ui.View<Msg>, size: f32, body: str) -> f32 {
+    // Measured at one size and scaled, so growing numbers do not fill the cache.
+    v.measure_text(body, ui.Font { size_pt: 100.0, face: ui.FACE_USER, explicit_face: true }) * size / 100.0
+}
+
+/// Condensed text no wider than `max`.
+fn big(mut v: ui.View<Msg>, mut n: u64, g: Sheet, x: f32, base: f32, size: f32, max: f32, ink: ui.Color, body: str) -> f32 {
+    let w = big_w(mut v, size, body)
+    let fit = if w > max && w > 0.0 { size * max / w } else { size }
+    text(mut v, mut n, g, x, base, fit, ui.FACE_USER, ink, body)
+    std.num.min(w, max)
+}
+
+fn picture(mut v: ui.View<Msg>, mut n: u64, g: Sheet, x: f32, y: f32, w: f32, h: f32, id: ui.ImageId) {
+    if id.is_none() || w <= 0.0 { return }
+    let pad = ui.Insets { left: g.x + x * g.k, top: g.y + y * g.k, right: 0.0, bottom: 0.0 }
+    v.col_ix(n, ui.Box { pad }) { mut v => v.image("i", ui.Size { w: w * g.k, h: h * g.k }, id) }
+    n += 1
+}
+
+/// Pen in sheet coordinates.
+fn pt(g: Sheet, x: f32, y: f32) -> ui.canvas.Pt { ui.canvas.Pt.new(g.x + x * g.k, g.y + y * g.k) }
+fn stroke(mut c: ui.canvas.Ctx, g: Sheet, x0: f32, y0: f32, x1: f32, y1: f32, width: f32, ink: ui.Color) {
+    c.line(pt(g, x0, y0), pt(g, x1, y1), ui.canvas.StrokeStyle { width: std.num.max(width * g.k, 1.0), ink })
+}
+/// A point `r` from the centre of an eye at `cx`, `cy`.
+fn polar(g: Sheet, cx: f32, cy: f32, r: f32, a: f32) -> ui.canvas.Pt {
+    pt(g, cx + r * std.f32.cos(a), cy + r * std.f32.sin(a))
+}
+
+fn full(v: ui.View<Msg>) -> ui.Size { v.vp() }
+
+/// Threads one drawing can hold. The number beside the trail is always the true count.
+pub const MAX_THREADS: u64 = 80
+
+/// Repeats a 120-wide texture along a bar.
+fn tiles(mut v: ui.View<Msg>, mut n: u64, g: Sheet, x: f32, y: f32, w: f32, h: f32, id: ui.ImageId) {
+    let at: f32 = 0.0
+    while at < w {
+        picture(mut v, mut n, g, x + at, y, std.num.min(120.0, w - at), h, id)
+        at += 120.0
+    }
+}
+
+/// A red highlight with torn ends. The words go from `x` to `x + w`.
+fn mark(mut v: ui.View<Msg>, mut n: u64, g: Sheet, art: bloodtrail.art.Art, x: f32, y: f32, w: f32, h: f32) {
+    let e = bloodtrail.art.TORN_W.to_f32()
+    picture(mut v, mut n, g, x - e + 2.0, y, e, h, art.torn_left)
+    picture(mut v, mut n, g, x, y, w, h, art.torn_mid)
+    picture(mut v, mut n, g, x + w - 2.0, y, e, h, art.torn_right)
+}
+
+fn bar(mut v: ui.View<Msg>, mut n: u64, g: Sheet, art: bloodtrail.art.Art, x: f32, y: f32, w: f32, h: f32, part: f32, ink: ui.Color) {
+    tiles(mut v, mut n, g, x, y, w, h, art.bar_hatch)
+    let fill = w * std.num.clamp(part, 0.0, 1.0)
+    if fill < 0.5 { return }
+    v.canvas("bar$n", full(v)) { mut c, _t => stroke(mut c, g, x, y + h / 2.0, x + fill, y + h / 2.0, h, ink) }
+    tiles(mut v, mut n, g, x, y, fill, h, art.bar_grain)
+}
+
+fn corners(mut c: ui.canvas.Ctx, g: Sheet, x: f32, y: f32, w: f32, h: f32) {
+    let d: f32 = 12.0
+    stroke(mut c, g, x, y, x + d, y, 1.0, dim()); stroke(mut c, g, x, y, x, y + d, 1.0, dim())
+    stroke(mut c, g, x + w - d, y, x + w, y, 1.0, dim()); stroke(mut c, g, x + w, y, x + w, y + d, 1.0, dim())
+    stroke(mut c, g, x, y + h, x + d, y + h, 1.0, dim()); stroke(mut c, g, x, y + h - d, x, y + h, 1.0, dim())
+    stroke(mut c, g, x + w - d, y + h, x + w, y + h, 1.0, dim()); stroke(mut c, g, x + w, y + h - d, x + w, y + h, 1.0, dim())
+}
+
+fn header(s: State, mut v: ui.View<Msg>, mut n: u64, g: Sheet) {
+    let on = red()
+    picture(mut v, mut n, g, 32.0, 12.0, bloodtrail.logo.W / 4.0, bloodtrail.logo.H / 4.0, s.art.logo)
+    let trail = s.page == .Trail || (s.page == .Autopsy && s.origin == .Trail)
+    let tasks = s.page == .Tasks || (s.page == .Autopsy && s.origin == .Tasks)
+    mono(mut v, mut n, g, 500.0, 30.0, 13.0, if trail { on } else { dim() }, "TRAIL")
+    mono(mut v, mut n, g, 570.0, 30.0, 13.0, if tasks { on } else { dim() }, "TASKS")
+    mono(mut v, mut n, g, 640.0, 30.0, 13.0, if s.page == .Junk || s.page == .Kind { on } else { dim() }, "JUNK")
+    mono(mut v, mut n, g, 704.0, 30.0, 13.0, if s.page == .Startup { on } else { dim() }, "STARTUP")
+    let me = if s.self_mem is .Some(m) { bloodtrail.model.bytes_text(m) } else { "unknown" }
+    mono_end(mut v, mut n, g, 1248.0, 30.0, 13.0, dim(), "THIS APP $me")
+}
+
+/// The left side of an eye page: two giant worn lines and a sentence with its subject marked.
+fn headline(s: State, mut v: ui.View<Msg>, mut n: u64, g: Sheet, top: str, word: str, key: str, one: str, two: str) {
+    let _ = big(mut v, mut n, g, 26.0, 286.0, 262.0, 420.0, bone(), top)
+    let _ = big(mut v, mut n, g, 28.0, 410.0, 150.0, 400.0, bone(), word)
+    picture(mut v, mut n, g, 20.0, 50.0, 430.0, 366.0, s.art.wear)
+    let kw = mono_w(key, 18.0)
+    if key.is_empty() { mono(mut v, mut n, g, 32.0, 451.0, 18.0, bone(), one) } else {
+        mark(mut v, mut n, g, s.art, 36.0, 430.0, kw, 30.0)
+        mono(mut v, mut n, g, 36.0, 451.0, 18.0, bone(), key)
+        mono(mut v, mut n, g, 66.0 + kw, 451.0, 18.0, bone(), one)
+    }
+    mono(mut v, mut n, g, if key.is_empty() { 32.0 } else { 36.0 }, 480.0, 18.0, bone(), two)
+}
+
+fn shade(rank: u64) -> ui.Color {
+    match rank {
+        0 => red()
+        1 => ui.Color.srgb(212, 204, 190, 1.0)
+        2 => ui.Color.srgb(178, 170, 158, 1.0)
+        3 => ui.Color.srgb(148, 141, 131, 1.0)
+        4 => ui.Color.srgb(121, 114, 106, 1.0)
+        _ => if rank % 2 == 0 { ui.Color.srgb(104, 98, 91, 1.0) } else { ui.Color.srgb(88, 82, 76, 1.0) }
+    }
+}
+
+/// A band of an iris from `a` to `b` of its scale, `deep` wide, cut off where the sweep has got to.
+fn band(mut c: ui.canvas.Ctx, g: Sheet, cx: f32, cy: f32, k: f32, a: f32, b: f32, limit: f32, deep: f32, ink: ui.Color) {
+    let to = std.num.min(b, limit)
+    if to <= a { return }
+    c.arc(pt(g, cx, cy), (R0 + deep / 2.0) * k * g.k, A0 + SPAN * a, A0 + SPAN * to, ui.canvas.StrokeStyle { width: deep * k * g.k, ink })
+}
+
+/// Which parts of the iris are singled out.
+@derive(Copy, Eq) enum Focus { Worst, Hover, Only }
+
+/// An iris of any size. `Only` greys out everything but `hot`.
+fn iris(s: State, mut v: ui.View<Msg>, mut n: u64, g: Sheet, cx: f32, cy: f32, k: f32, d: Dial, sweep: f32, hot: str, focus: Focus, needle: bool) {
+    let known = d.whole > 0.0
+    let used = if known { (d.used / d.whole).to_f32() } else { 0.0 }
+    let limit = (if needle { used } else { 1.0 }) * sweep
+    v.canvas("iris", full(v)) { mut c, _t =>
+        band(mut c, g, cx, cy, k, if known && needle { limit } else { 0.0 }, 1.0, 1.0, 82.0, line())
+        let sum: f64 = 0.0
+        let rank: u64 = 0
+        for q in d.parts {
+            if !known || rank >= 200 { break }
+            let on = q.key == hot
+            let ink = if on { if (rank == 0 && s.page != .Startup) || focus == .Only { red() } else { bone() } } else {
+                if focus == .Only || (focus == .Hover && rank > 0) || (!needle && sum >= d.used) { if rank % 2 == 0 { ui.Color.srgb(74, 69, 64, 1.0) } else { ui.Color.srgb(62, 58, 54, 1.0) } } else { if s.page == .Startup { shade(1 + rank % 3) } else { shade(rank) } }
+            }
+            band(mut c, g, cx, cy, k, (sum / d.whole).to_f32(), ((sum + q.amount) / d.whole).to_f32(), limit, 131.0, ink)
+            sum += q.amount
+            rank += 1
+        }
+        if known && needle { band(mut c, g, cx, cy, k, (sum / d.whole).to_f32(), used, limit, 131.0, if s.hover_rest { bone() } else { ui.Color.srgb(74, 69, 64, 1.0) }) }
+    }
+    picture(mut v, mut n, g, cx - bloodtrail.art.IRIS * k, cy - bloodtrail.art.IRIS * k, bloodtrail.art.IRIS * 2.0 * k, bloodtrail.art.IRIS * 2.0 * k, s.art.fibres)
+    v.canvas("tips", full(v)) { mut c, _t =>
+        let sum: f64 = 0.0
+        let rank: u64 = 0
+        for q in d.parts {
+            if !known { break }
+            let from = (sum / d.whole).to_f32()
+            let to = ((sum + q.amount) / d.whole).to_f32()
+            sum += q.amount
+            let on = q.key == hot
+            if (rank == 0 && focus != .Only && s.page != .Startup) || on {
+                let count = std.num.min(((to - from) * 1000.0).to_u64() + 2, 110)
+                for i in 0..count {
+                    let f = i.to_f32()
+                    let at = from + (to - from) * fract(f * 0.618034 + 0.31)
+                    if at > limit { continue }
+                    let a = A0 + SPAN * at
+                    let end = R0 + 112.0 + 52.0 * fract(f * 0.754878)
+                    c.line(polar(g, cx, cy, (R0 + 60.0) * k, a), polar(g, cx, cy, end * k, a + (fract(f * 0.569840) - 0.5) * 0.03), ui.canvas.StrokeStyle { width: 1.4 * g.k * std.num.max(k, 0.6), ink: if (rank == 0 && s.page != .Startup) || focus == .Only { red() } else { bone() } })
+                }
+            }
+            rank += 1
+        }
+    }
+    v.canvas("ticks", full(v)) { mut c, _t =>
+        for i in 0..121u64 {
+            let a = A0 + SPAN * i.to_f32() / 120.0
+            let long = i % 12 == 0
+            if k < 0.6 && !long { continue }
+            c.line(polar(g, cx, cy, (R0 - 4.0) * k, a), polar(g, cx, cy, (R0 - (if long { 20.0 } else { 11.0 })) * k, a), ui.canvas.StrokeStyle { width: (if long { 1.8 } else { 1.0 }) * g.k, ink: if long { bone() } else { dim() } })
+        }
+        if known && needle {
+            let a = A0 + SPAN * limit
+            c.line(polar(g, cx, cy, (R0 - 24.0) * k, a), polar(g, cx, cy, 300.0 * k, a), ui.canvas.StrokeStyle { width: 10.0 * k * g.k, ink: back() })
+        }
+    }
+    // Its own drawing: inside one, solid shapes always go under lines.
+    if known && needle {
+        v.canvas("needle", full(v)) { mut c, _t =>
+            let a = A0 + SPAN * limit
+            c.tri_solid(polar(g, cx, cy, 316.0 * k, a), polar(g, cx, cy, (R0 - 30.0) * k, a - 0.022), polar(g, cx, cy, (R0 - 30.0) * k, a + 0.022), bone(), 0)
+        }
+    }
+}
+
+fn fract(x: f32) -> f32 { x - x.to_u64().to_f32() }
+
+/// The whole eye with its lids, which open when the page does.
+fn eye(s: State, mut v: ui.View<Msg>, mut n: u64, g: Sheet, d: Dial, needle: bool) {
+    let focus: Focus = if s.hover.is_empty() && !s.hover_rest { .Worst } else { .Hover }
+    iris(s, mut v, mut n, g, CX, CY, 1.0, d, ease(s.age, 250, 900), s.hover, focus, needle)
+    let shut = (1.0 - ease(s.age, 0, 650)) * 318.0
+    let w = bloodtrail.art.LID_W.to_f32()
+    let h = bloodtrail.art.LID_H.to_f32()
+    let margin0 = g.x / g.k
+    if shut > 0.0 {
+        v.canvas("shut", full(v)) { mut c, _t =>
+            stroke(mut c, g, -margin0, CY - h + shut / 2.0 - 10.0, w, CY - h + shut / 2.0 - 10.0, shut + 20.0, back())
+            stroke(mut c, g, -margin0, CY + h - shut / 2.0 + 10.0, w, CY + h - shut / 2.0 + 10.0, shut + 20.0, back())
+        }
+    }
+    picture(mut v, mut n, g, 0.0, CY - h + shut, w, h, s.art.lid_top)
+    picture(mut v, mut n, g, 0.0, CY - shut, w, h, s.art.lid_bottom)
+    // A window wider than the sheet: carry the flat ends of the lines on to its left edge.
+    let margin = g.x / g.k
+    picture(mut v, mut n, g, -margin, CY - h + shut, margin, h, s.art.edge_top)
+    picture(mut v, mut n, g, -margin, CY - shut, margin, h, s.art.edge_bottom)
+}
+
+/// The words inside the pupil. `hot` words are bone, the worst offender's are red.
+fn pupil(mut v: ui.View<Msg>, mut n: u64, g: Sheet, number: str, under: str, name: str, hot: bool) {
+    let size: f32 = if number == "unknown" { 56.0 } else { 120.0 }
+    let w = std.num.min(big_w(mut v, size, number), 236.0)
+    let _ = big(mut v, mut n, g, CX - w / 2.0, 408.0, size, 236.0, bone(), number)
+    mono_mid(mut v, mut n, g, CX, 434.0, 14.0, if hot { bone() } else { dim() }, under)
+    mono_mid(mut v, mut n, g, CX, 463.0, 18.0, if hot { bone() } else { red() }, clip(name, 21))
+}
+
+/// Threads from the eye down to column `col`. They leave the iris between `from` and `to` of its
+/// scale, or the open bottom of the pupil from thread `before` of `all`.
+fn veins(mut v: ui.View<Msg>, g: Sheet, col: u64, count: u64, own: Option<(f32, f32)>, before: u64, all: u64, ink: ui.Color, wide: f32, p: f32) {
+    if count == 0 || p <= 0.0 { return }
+    let x0 = COL_X + 2.0 + col.to_f32() * COL_W
+    let step = std.num.min(9.5, 206.0 / count.to_f32())
+    v.canvas("vein$col", full(v)) { mut c, _t =>
+        for j in 0..count {
+            let ex = x0 + j.to_f32() * step
+            let r: f32 = if own.is_some() { R0 + 110.0 } else { R0 + 4.0 }
+            let a = if own is .Some(q) {
+                // A wide part would send threads over the headline, so they leave from its lower end.
+                A0 + SPAN * (q.0 + std.num.min(q.1 - q.0, 0.10) * (1.0 - (j.to_f32() + 0.5) / count.to_f32()))
+            } else {
+                let f = if all > 1 { (before + j).to_f32() / (all - 1).to_f32() } else { 0.5 }
+                PI * (0.70 - 0.40 * f)
+            }
+            let far: f32 = if own.is_some() { 80.0 } else { 106.0 }
+            c.cubic_bezier(polar(g, CX, CY, r, a), polar(g, CX, CY, r + far, a), pt(g, ex, 600.0), pt(g, ex, 694.0), ui.canvas.StrokeStyle { width: wide * g.k, ink }.sliced(0.0, p))
+            if p >= 1.0 { stroke(mut c, g, ex, 692.0, ex, 706.0, std.num.min(4.0, step * 0.6), ink) }
+        }
+    }
+}
+
+fn vein_ink() -> ui.Color { ui.Color.srgb(141, 21, 38, 1.0) }
+
+fn lit(mut v: ui.View<Msg>, g: Sheet, x: f32, y: f32, w: f32, h: f32) {
+    v.canvas("lit", full(v)) { mut c, _t => stroke(mut c, g, x, y + h / 2.0, x + w, y + h / 2.0, h, ui.Color.srgb(28, 24, 23, 1.0)) }
+}
+
+/// A short note on a patch of background, so the lid lines do not run through it.
+fn note(mut v: ui.View<Msg>, mut n: u64, g: Sheet, right: f32, base: f32, body: str) {
+    let w = mono_w(body, 13.0)
+    v.canvas("note$n", full(v)) { mut c, _t => stroke(mut c, g, right - w - 10.0, base - 4.0, right + 10.0, base - 4.0, 24.0, back()) }
+    mono_end(mut v, mut n, g, right, base, 13.0, dim(), body)
+}
+
+/// Part `key` of the iris as a stretch of its scale.
+fn stretch(d: Dial, key: str) -> Option<(f32, f32)> {
+    let sum: f64 = 0.0
+    if d.whole <= 0.0 { return .None }
+    for q in d.parts {
+        if q.key == key { return .Some(((sum / d.whole).to_f32(), ((sum + q.amount) / d.whole).to_f32())) }
+        sum += q.amount
+    }
+    .None
+}
+
+fn value_text(s: State, amount: u64) -> str {
+    if !s.cpu { return bloodtrail.model.bytes_text(amount) }
+    if s.snap.cpu_total is .Some(t) { bloodtrail.model.pct_text(bloodtrail.model.permille(amount, t)) } else { "unknown" }
+}
+
+fn trail_page(s: State, mut v: ui.View<Msg>, mut n: u64, g: Sheet) {
+    let d = dial(s)
+    eye(s, mut v, mut n, g, d, true)
+    let who = talker(s)
+    let count = if s.snap.servers is .Some(k) { "$k" } else { "?" }
+    let word = if s.snap.servers == .Some(1) { "SERVER" } else { "SERVERS" }
+    if who is .Some(i) {
+        headline(s, mut v, mut n, g, count, word, clip(s.snap.apps[i].name, 20), "is talking to ${s.snap.apps[i].servers.unwrap_or(0)}", "of them right now")
+    } else { headline(s, mut v, mut n, g, count, word, "", if s.snap.servers is .Some(_) { "No app is talking right now" } else { "The connection list is unknown" }, "") }
+    mono(mut v, mut n, g, 36.0, 506.0, 13.0, dim(), bloodtrail.sys.TCP_NOTE)
+
+    let t = totals(s)
+    let number = if t is .Some(tt) {
+        if s.cpu { let p = bloodtrail.model.permille(tt.1, tt.0); "${p / 10}.${p % 10}" } else { let x = (tt.1 * 10 + 536870912) / 1073741824; "${x / 10}.${x % 10}" }
+    } else { "unknown" }
+    let unit = if s.cpu { "% OF CPU IN USE" } else { if s.snap.mem_total is .Some(m) { "GB OF ${bloodtrail.model.bytes_text(m).replace(" GB", "")} IN USE" } else { "MEMORY" } }
+    if s.hover_rest {
+        pupil(mut v, mut n, g, number, if t is .Some(tt) && rest_amount(s, tt.1) > 0 { value_text(s, rest_amount(s, tt.1)) } else { "unknown" }, bloodtrail.sys.OTHER, true)
+    } else {
+        if index_of(s, s.hover) is .Some(i) { pupil(mut v, mut n, g, number, value_text(s, amount(s.snap.apps[i], s.cpu)), s.snap.apps[i].name, true) } else {
+            pupil(mut v, mut n, g, number, unit, if s.order.len() > 0 { s.snap.apps[s.order[0]].name.clone() } else { "" }, false)
+        }
+    }
+    if s.cpu { mark(mut v, mut n, g, s.art, 822.0, 477.0, 22.0, 22.0) } else { mark(mut v, mut n, g, s.art, 752.0, 477.0, 43.0, 22.0) }
+    mono(mut v, mut n, g, 752.0, 492.0, 13.0, if s.cpu { dim() } else { bone() }, "MEMORY")
+    mono(mut v, mut n, g, 822.0, 492.0, 13.0, if s.cpu { bone() } else { dim() }, "CPU")
+    note(mut v, mut n, g, 1248.0, 74.0, "FREE DISK ${if s.snap.disk_free is .Some(q) { bloodtrail.model.bytes_text(q) } else { "unknown" }}")
+
+    let from = first_row(s)
+    let shown = std.num.min(s.order.len() - from, ROWS)
+    if shown == 0 { mono(mut v, mut n, g, 32.0, 744.0, 18.0, bone(), "The list of running apps is unknown."); return }
+    let all: u64 = 0
+    for r in 0..shown { if from + r > 0 { all += std.num.min(s.snap.apps[s.order[from + r]].servers.unwrap_or(0), MAX_THREADS) } }
+    let before: u64 = 0
+    for r in 0..shown {
+        let a = s.snap.apps[s.order[from + r]]
+        let worst = from + r == 0
+        let hot = a.key == s.hover
+        let threads = std.num.min(a.servers.unwrap_or(0), MAX_THREADS)
+        let start = 500 + r * 90
+        if s.age >= start {
+            let ink = if worst || hot { red() } else { bone() }
+            let x = COL_X + r.to_f32() * COL_W
+            if hot { lit(mut v, g, x - 12.0, 710.0, COL_W - 8.0, 82.0) }
+            veins(mut v, g, r, threads, if worst { stretch(d, a.key) } else { .None }, before, all, if worst || hot { red() } else { vein_ink() }, if worst || hot { 2.0 } else { 1.3 }, ease(s.age, start + 60, 700))
+            let w: f32 = if a.servers is .Some(k) { big(mut v, mut n, g, x, 766.0, 58.0, 90.0, ink, "$k") } else { big(mut v, mut n, g, x, 766.0, 58.0, 90.0, dim(), "?") }
+            let o = x + w + 12.0
+            mono(mut v, mut n, g, o, 738.0, 18.0, ink, clip(a.name, ((COL_W - 24.0 - w) / 9.9).to_u64()))
+            mono(mut v, mut n, g, o, 762.0, 16.0, if hot { bone() } else { dim() }, value_text(s, amount(a, s.cpu)))
+            let live = bloodtrail.model.Use.InUse
+            mono(mut v, mut n, g, x, 784.0, 12.0, if a.mic == live { red() } else { dim() }, "mic ${bloodtrail.model.use_text(a.mic, s.snap.time)}")
+            mono(mut v, mut n, g, x + 106.0, 784.0, 12.0, if a.cam == live { red() } else { dim() }, "cam ${bloodtrail.model.use_text(a.cam, s.snap.time)}")
+        }
+        if !worst { before += threads }
+    }
+    if s.order.len() > ROWS { note(mut v, mut n, g, 1248.0, 676.0, "${from + 1} to ${from + shown} of ${s.order.len()} apps, scroll") }
+}
+
+const HEADS: [str; 5] = ["APP", "PROCESSES", "MEMORY", "CPU", "SERVERS"]
+
+/// A task manager with one line per program.
+fn tasks_page(s: State, mut v: ui.View<Msg>, mut n: u64, g: Sheet) {
+    let apps = s.snap.apps
+    let count = "${apps.len()} ${if apps.len() == 1 { "APP" } else { "APPS" }}"
+    let w = big(mut v, mut n, g, 28.0, 194.0, 158.0, 470.0, bone(), count)
+    picture(mut v, mut n, g, 20.0, 52.0, 500.0, 150.0, s.art.wear)
+    let mine: u64 = 0
+    for a in apps { mine += a.procs }
+    let x = 28.0 + w + 40.0
+    let said = "$mine processes"
+    mark(mut v, mut n, g, s.art, x, 90.0, mono_w(said, 18.0), 30.0)
+    mono(mut v, mut n, g, x, 111.0, 18.0, bone(), said)
+    mono(mut v, mut n, g, x, 142.0, 18.0, bone(), "hide behind them")
+    if s.snap.procs is .Some(all) { mono(mut v, mut n, g, x, 168.0, 13.0, dim(), "${all - std.num.min(mine, all)} more are ${bloodtrail.sys.OTHER}") }
+
+    let t = totals(s)
+    figure(mut v, mut n, g, 820.0, 98.0, "MEMORY IN USE", if s.snap.mem_used is .Some(q) { bloodtrail.model.bytes_text(q) } else { "unknown" }, bone())
+    figure(mut v, mut n, g, 990.0, 98.0, "CPU", if s.snap.cpu_total is .Some(q) { bloodtrail.model.pct_text(bloodtrail.model.permille(s.snap.cpu_busy.unwrap_or(0), q)) } else { "unknown" }, bone())
+    iris(s, mut v, mut n, g, 1166.0, 136.0, 0.255, dial(s), ease(s.age, 0, 800), s.hover, if s.hover.is_empty() { .Worst } else { .Hover }, true)
+    let share = if t is .Some(q) { "${(bloodtrail.model.permille(q.1, q.0) + 5) / 10}%" } else { "?" }
+    let sw = std.num.min(big_w(mut v, 28.0, share), 58.0)
+    let _ = big(mut v, mut n, g, 1166.0 - sw / 2.0, 147.0, 28.0, 58.0, bone(), share)
+
+    for i in 0..5u64 {
+        let on = s.sort == i
+        mono(mut v, mut n, g, COLS[i], TASK_Y - 10.0, 13.0, if on { red() } else { dim() }, if on { "${HEADS[i]} v" } else { HEADS[i] })
+    }
+    mono(mut v, mut n, g, 920.0, TASK_Y - 10.0, 13.0, dim(), "MIC")
+    mono(mut v, mut n, g, 1000.0, TASK_Y - 10.0, 13.0, dim(), "CAMERA")
+    mono(mut v, mut n, g, 1080.0, TASK_Y - 10.0, 13.0, dim(), "RUNNING")
+    let lines = task_lines(s)
+    let from = first_row(s)
+    let shown = std.num.min(lines.len() - from, TASK_ROWS)
+    let most: u64 = 1
+    for a in apps { most = std.num.max(most, a.mem) }
+    let live = bloodtrail.model.Use.InUse
+    v.canvas("rules", full(v)) { mut c, _t => for r in 0..shown + 1 { stroke(mut c, g, 32.0, TASK_Y + r.to_f32() * TASK_H, 1248.0, TASK_Y + r.to_f32() * TASK_H, 1.0, ui.Color.srgb(32, 29, 27, 1.0)) } }
+    for r in 0..shown {
+        if s.age < 150 + r * 35 { break }
+        let q = lines[from + r]
+        let top = TASK_Y + r.to_f32() * TASK_H
+        let y = top + 18.0
+        if q.0 >= apps.len() {
+            mono(mut v, mut n, g, 50.0, y, 15.0, dim(), bloodtrail.sys.OTHER)
+            if s.snap.procs is .Some(all) { mono(mut v, mut n, g, COLS[1], y, 15.0, dim(), "${all - std.num.min(mine, all)}") }
+            let used: u64 = 0
+            let busy: u64 = 0
+            for a in apps { used += a.mem; busy += a.cpu }
+            mono(mut v, mut n, g, COLS[2], y, 15.0, dim(), if s.snap.mem_used is .Some(z) && z > used { bloodtrail.model.bytes_text(z - used) } else { "unknown" })
+            mono(mut v, mut n, g, COLS[3], y, 15.0, dim(), if s.snap.cpu_busy is .Some(z) { cpu_text(s, z - std.num.min(busy, z)) } else { "unknown" })
+            continue
+        }
+        let a = apps[q.0]
+        if q.1 is .Some(m) {
+            let p = a.members[m]
+            mono(mut v, mut n, g, 68.0, y, 13.0, dim(), clip(p.name, 32))
+            mono(mut v, mut n, g, COLS[1], y, 13.0, dim(), "pid ${p.pid}")
+            mono(mut v, mut n, g, COLS[2], y, 13.0, dim(), bloodtrail.model.bytes_text(p.mem))
+            mono(mut v, mut n, g, COLS[3], y, 13.0, dim(), cpu_text(s, p.cpu))
+            continue
+        }
+        let hot = a.key == s.hover
+        let first = from + r == 0 && s.sort != 0
+        if hot { lit(mut v, g, 20.0, top, 1240.0, TASK_H) }
+        let ink = if first { red() } else { bone() }
+        mono(mut v, mut n, g, 32.0, y, 15.0, dim(), if a.key == s.open { "-" } else { "+" })
+        mono(mut v, mut n, g, 50.0, y, 15.0, ink, clip(a.name, 32))
+        mono(mut v, mut n, g, COLS[1], y, 15.0, if first && s.sort == 1 { red() } else { bone() }, "${a.procs}")
+        mono(mut v, mut n, g, COLS[2], y, 15.0, if first && s.sort == 2 { red() } else { bone() }, bloodtrail.model.bytes_text(a.mem))
+        bar(mut v, mut n, g, s.art, 540.0, top + 8.0, 120.0, 11.0, a.mem.to_f32() / most.to_f32(), if first { red() } else { dim() })
+        mono(mut v, mut n, g, COLS[3], y, 15.0, if first && s.sort == 3 { red() } else { bone() }, cpu_text(s, a.cpu))
+        mono(mut v, mut n, g, COLS[4], y, 15.0, if first && s.sort == 4 { red() } else { bone() }, if a.servers is .Some(k) { "$k" } else { "unknown" })
+        mono(mut v, mut n, g, 920.0, y, 13.0, if a.mic == live { red() } else { dim() }, bloodtrail.model.use_text(a.mic, s.snap.time))
+        mono(mut v, mut n, g, 1000.0, y, 13.0, if a.cam == live { red() } else { dim() }, bloodtrail.model.use_text(a.cam, s.snap.time))
+        mono(mut v, mut n, g, 1080.0, y, 13.0, dim(), bloodtrail.model.use_text(.Last(a.started), s.snap.time).replace(" ago", ""))
+        mono(mut v, mut n, g, 1152.0, y, 13.0, if hot { bone() } else { dim() }, "OPEN")
+        if a.guard.is_empty() { mono(mut v, mut n, g, 1204.0, y, 13.0, if hot { red() } else { dim() }, "CLOSE") }
+    }
+    mono(mut v, mut n, g, 32.0, 788.0, 13.0, dim(), "Click a program to see its processes, a heading to sort. Nothing closes without your yes.")
+    if lines.len() > TASK_ROWS { mono_end(mut v, mut n, g, 1248.0, 788.0, 13.0, dim(), "${from + 1} to ${from + shown} of ${lines.len()}, scroll") }
+}
+
+fn cpu_text(s: State, busy: u64) -> str {
+    if s.snap.cpu_total is .Some(t) { bloodtrail.model.pct_text(bloodtrail.model.permille(busy, t)) } else { "unknown" }
+}
+
+/// 0 when the apps add up to more than the total: a Mac counts compressed memory at full size. Shown as unknown.
+fn rest_amount(s: State, used: u64) -> u64 {
+    let sum: u64 = 0
+    for a in s.snap.apps { sum += amount(a, s.cpu) }
+    if used > sum { used - sum } else { 0 }
+}
+
+fn figure(mut v: ui.View<Msg>, mut n: u64, g: Sheet, x: f32, y: f32, label: str, value: str, ink: ui.Color) {
+    mono(mut v, mut n, g, x, y, 13.0, dim(), label)
+    let _ = big(mut v, mut n, g, x, y + 48.0, 42.0, 264.0, ink, value)
+}
+
+fn autopsy_page(s: State, mut v: ui.View<Msg>, mut n: u64, g: Sheet) {
+    mono(mut v, mut n, g, 40.0, 78.0, 13.0, bone(), "< BACK")
+    v.canvas("frames", full(v)) { mut c, _t =>
+        corners(mut c, g, 20.0, 50.0, 600.0, 730.0)
+        corners(mut c, g, 640.0, 50.0, 620.0, 730.0)
+    }
+    let .Some(i) = index_of(s, s.picked) else {
+        mono(mut v, mut n, g, 40.0, 200.0, 17.0, bone(), "This app has closed.")
+        return
+    }
+    let a = s.snap.apps[i]
+    mono_end(mut v, mut n, g, 606.0, 78.0, 13.0, dim(), "AUTOPSY")
+    let _ = big(mut v, mut n, g, 38.0, 218.0, 128.0, 560.0, bone(), std.text.upper(a.name))
+    picture(mut v, mut n, g, 30.0, 96.0, 580.0, 140.0, s.art.wear)
+    let whole = s.snap.mem_total.unwrap_or(0)
+    let cpu = if s.snap.cpu_total is .Some(t) { bloodtrail.model.pct_text(bloodtrail.model.permille(a.cpu, t)) } else { "unknown" }
+    figure(mut v, mut n, g, 40.0, 286.0, "MEMORY", bloodtrail.model.bytes_text(a.mem), bone())
+    figure(mut v, mut n, g, 330.0, 286.0, "CPU", cpu, bone())
+    bar(mut v, mut n, g, s.art, 40.0, 354.0, 560.0, 14.0, if whole > 0 { a.mem.to_f32() / whole.to_f32() } else { 0.0 }, bone())
+    mono(mut v, mut n, g, 40.0, 388.0, 13.0, dim(), "share of all memory in ${bloodtrail.sys.HERE}")
+    figure(mut v, mut n, g, 40.0, 440.0, "SERVERS", if a.servers is .Some(k) { "$k" } else { "unknown" }, red())
+    figure(mut v, mut n, g, 330.0, 440.0, "PROCESSES", "${a.procs}", bone())
+    let live = bloodtrail.model.Use.InUse
+    figure(mut v, mut n, g, 40.0, 550.0, "MICROPHONE LAST USED", bloodtrail.model.use_text(a.mic, s.snap.time), if a.mic == live { red() } else { bone() })
+    figure(mut v, mut n, g, 330.0, 550.0, "CAMERA LAST USED", bloodtrail.model.use_text(a.cam, s.snap.time), if a.cam == live { red() } else { bone() })
+    mono(mut v, mut n, g, 40.0, 660.0, 13.0, dim(), "FILE")
+    let rest = a.path.clone()
+    let ly: f32 = 680.0
+    // The full path, broken across at most four lines.
+    for k in 0..4u64 {
+        if rest.is_empty() { break }
+        let cut = prefix(rest, 74)
+        mono(mut v, mut n, g, 40.0, ly + k.to_f32() * 17.0, 13.0, bone(), rest[0..cut].clone())
+        rest = rest[cut..rest.len()].clone()
+    }
+
+    if a.guard.is_empty() {
+        mark(mut v, mut n, g, s.art, 48.0, 740.0, 150.0, 28.0)
+        mono_mid(mut v, mut n, g, 123.0, 759.0, 15.0, bone(), "CLOSE THIS APP")
+    } else { mono(mut v, mut n, g, 40.0, 764.0, 13.0, dim(), "Cannot be closed here: ${a.guard}.") }
+
+    let d = dial(s)
+    let lines: Vec<(str, str)> = []
+    for q in a.conns { lines.push((q.addr.clone(), "${q.port}")) }
+    let share = if totals(s) is .Some(t) { bloodtrail.model.pct_text(bloodtrail.model.permille(amount(a, s.cpu), t.0)) } else { "unknown" }
+    findings(s, mut v, mut n, g, d, a.key, share, true, "REMOTE ADDRESSES AND PORTS", "${lines.len()} open", lines, if a.servers.is_none() { "The connection list is unknown." } else { "No open connections right now." })
+}
+
+/// The right side of a sheet: a small eye looking at one thing, with threads to what was found.
+fn findings(s: State, mut v: ui.View<Msg>, mut n: u64, g: Sheet, d: Dial, key: str, share: str, needle: bool, title: str, count: str, lines: Vec<(str, str)>, nothing: str) {
+    let k: f32 = 0.34
+    let cx: f32 = 756.0
+    iris(s, mut v, mut n, g, cx, 420.0, k, d, ease(s.age, 0, 700), key, .Only, needle)
+    let w = std.num.min(big_w(mut v, 30.0, share), 74.0)
+    let _ = big(mut v, mut n, g, cx - w / 2.0, 432.0, 30.0, 74.0, bone(), share)
+    mono(mut v, mut n, g, 660.0, 78.0, 13.0, dim(), title)
+    mono_end(mut v, mut n, g, 1246.0, 78.0, 13.0, dim(), count)
+    let total = lines.len()
+    if total == 0 { mono(mut v, mut n, g, 890.0, 425.0, 17.0, bone(), nothing); return }
+    let from = first_row(s)
+    let seen = std.num.min(total - from, FIT)
+    let roomy = total <= 16 && widest(lines) <= 21
+    let gap: f32 = if roomy { 38.0 } else { 21.0 }
+    let size: f32 = if roomy { 20.0 } else { 13.0 }
+    let y0 = 420.0 - (seen - 1).to_f32() * gap / 2.0
+    let p = ease(s.age, 300, 700)
+    v.canvas("veins", full(v)) { mut c, _t =>
+        for j in 0..seen {
+            let y = y0 + j.to_f32() * gap
+            let f = if seen > 1 { j.to_f32() / (seen - 1).to_f32() - 0.5 } else { 0.0 }
+            let a = f * std.num.min(1.3, seen.to_f32() * 0.16)
+            c.cubic_bezier(polar(g, cx, 420.0, 100.0, a), polar(g, cx, 420.0, 124.0, a), pt(g, 868.0, y), pt(g, 898.0, y), ui.canvas.StrokeStyle { width: 1.7 * g.k, ink: red() }.sliced(0.0, p))
+            if p >= 1.0 { stroke(mut c, g, 898.0, y, 910.0, y, 3.0, red()) }
+        }
+    }
+    for j in 0..seen {
+        let q = lines[from + j]
+        let y = y0 + j.to_f32() * gap + size * 0.33
+        mono(mut v, mut n, g, 920.0, y, size, bone(), clip(q.0, 39))
+        mono_end(mut v, mut n, g, 1246.0, y, size, dim(), q.1)
+    }
+    if total > FIT { mono_end(mut v, mut n, g, 1246.0, 768.0, 13.0, dim(), "${from + 1} to ${from + seen} of $total, scroll for more") }
+}
+
+fn widest(lines: Vec<(str, str)>) -> u64 {
+    let most: u64 = 0
+    for q in lines { most = std.num.max(most, letters(q.0)) }
+    most
+}
+
+pub const FIT: u64 = 31
+
+const KINDS: [str; 5] = bloodtrail.junk.KINDS
+
+/// Total bytes of one kind, whether all of it is measured, and whether any part could not be read.
+pub fn kind_sum(items: Vec<bloodtrail.junk.Item>, kind: str) -> (u64, bool, bool) {
+    let sum: u64 = 0
+    let found = false
+    let short = false
+    for it in items {
+        if it.kind != kind { continue }
+        found = true
+        if it.bytes is .Some(b) { sum += b } else { short = true }
+        if it.denied > 0 { short = true }
+    }
+    (sum, found, short)
+}
+
+/// The size of a kind of junk in words, honest about what could not be read.
+fn kind_text(s: State, kind: str) -> str {
+    let t = kind_sum(s.junk, kind)
+    if !t.1 { return if s.junk_done { "none here" } else { "..." } }
+    if t.2 && s.junk_done { return if t.0 == 0 { "unknown" } else { "over ${bloodtrail.model.bytes_text(t.0)}" } }
+    bloodtrail.model.bytes_text(t.0)
+}
+
+fn junk_page(s: State, mut v: ui.View<Msg>, mut n: u64, g: Sheet) {
+    let d = dial(s)
+    eye(s, mut v, mut n, g, d, false)
+    let order = kind_order(s)
+    let worst = KINDS[order[0]].clone()
+    let some = d.whole > 0.0
+    let size = if !some && !s.junk_done { "..." } else { bloodtrail.model.bytes_text(d.whole.to_u64()) }
+    if s.junk_done && some { headline(s, mut v, mut n, g, size, "OF JUNK", worst, "takes", "the most space") } else {
+        headline(s, mut v, mut n, g, size, "OF JUNK", "", if s.junk_done { "Nothing was found" } else { "Still measuring" }, "")
+    }
+    mono(mut v, mut n, g, 36.0, 506.0, 13.0, dim(), "cleaning is coming soon, nothing is deleted")
+    let look = if s.hover.is_empty() { worst.clone() } else { s.hover.clone() }
+    if some {
+        let share = bloodtrail.model.permille(kind_sum(s.junk, look).0, d.whole.to_u64())
+        pupil(mut v, mut n, g, "${(share + 5) / 10}%", "OF ALL JUNK", look, !s.hover.is_empty())
+    }
+    let all: u64 = 0
+    for r in 1..5u64 { all += folders(s, KINDS[order[r]]).len() }
+    let before: u64 = 0
+    for r in 0..5u64 {
+        let k = KINDS[order[r]]
+        let hot = k == s.hover
+        let count = folders(s, k).len()
+        let start = 500 + r * 90
+        if s.age >= start {
+            let x = COL_X + r.to_f32() * COL_W
+            let strong = (r == 0 && some) || hot
+            let ink = if strong { red() } else { bone() }
+            if hot { lit(mut v, g, x - 12.0, 710.0, COL_W - 8.0, 82.0) }
+            veins(mut v, g, r, std.num.min(count, MAX_THREADS), if r == 0 { stretch(d, k) } else { .None }, before, all, if strong { red() } else { vein_ink() }, if strong { 2.0 } else { 1.3 }, ease(s.age, start + 60, 700))
+            let _ = big(mut v, mut n, g, x, 758.0, 46.0, 210.0, ink, kind_text(s, k))
+            mono(mut v, mut n, g, x, 782.0, 16.0, if hot { bone() } else { dim() }, "$k, $count")
+        }
+        if r > 0 { before += count }
+    }
+    note(mut v, mut n, g, 1248.0, 676.0, "one thread is one folder")
+}
+
+fn kind_page(s: State, mut v: ui.View<Msg>, mut n: u64, g: Sheet) {
+    mono(mut v, mut n, g, 40.0, 78.0, 13.0, bone(), "< BACK")
+    v.canvas("frames", full(v)) { mut c, _t =>
+        corners(mut c, g, 20.0, 50.0, 600.0, 730.0)
+        corners(mut c, g, 640.0, 50.0, 620.0, 730.0)
+    }
+    let kind = s.picked
+    let list = folders(s, kind)
+    mono_end(mut v, mut n, g, 606.0, 78.0, 13.0, dim(), "JUNK")
+    let _ = big(mut v, mut n, g, 38.0, 218.0, 128.0, 560.0, bone(), std.text.upper(kind))
+    picture(mut v, mut n, g, 30.0, 96.0, 580.0, 140.0, s.art.wear)
+    let d = dial(s)
+    let sum = kind_sum(s.junk, kind).0
+    let share = if d.whole > 0.0 { sum.to_f64() / d.whole } else { 0.0 }
+    figure(mut v, mut n, g, 40.0, 286.0, "SIZE", kind_text(s, kind), red())
+    figure(mut v, mut n, g, 330.0, 286.0, "FOLDERS", "${list.len()}", bone())
+    bar(mut v, mut n, g, s.art, 40.0, 354.0, 560.0, 14.0, share.to_f32(), bone())
+    mono(mut v, mut n, g, 40.0, 388.0, 13.0, dim(), "share of all junk found")
+    if kind != KINDS[4] {
+        let files: u64 = 0
+        for i in list { files += s.junk[i].files }
+        figure(mut v, mut n, g, 40.0, 440.0, "FILES", "$files", bone())
+        if list.len() > 0 {
+            mono(mut v, mut n, g, 40.0, 550.0, 13.0, dim(), "BIGGEST FOLDER")
+            let rest = s.junk[list[0]].path.clone()
+            for q in 0..4u64 {
+                if rest.is_empty() { break }
+                let cut = prefix(rest, 74)
+                mono(mut v, mut n, g, 40.0, 572.0 + q.to_f32() * 17.0, 13.0, bone(), rest[0..cut].clone())
+                rest = rest[cut..rest.len()].clone()
+            }
+        }
+    }
+    mono(mut v, mut n, g, 40.0, 764.0, 13.0, dim(), "CLEANING: COMING SOON. This version deletes nothing.")
+    let lines: Vec<(str, str)> = []
+    for i in list {
+        let it = s.junk[i]
+        let val = if it.bytes is .Some(b) { "${if it.denied > 0 { "over " } else { "" }}${bloodtrail.model.bytes_text(b)}" } else { if s.junk_done { "unknown" } else { "..." } }
+        lines.push((it.label.clone(), val))
+    }
+    findings(s, mut v, mut n, g, d, kind, "${(share * 100.0 + 0.5).to_u64()}%", false, "WHERE, FOUND ON ${std.text.ascii_upper_str(bloodtrail.sys.HERE)}", "${list.len()} found", lines, if s.junk_done { "None found here." } else { "Still measuring." })
+}
+
+fn startup_page(s: State, mut v: ui.View<Msg>, mut n: u64, g: Sheet) {
+    let d = dial(s)
+    eye(s, mut v, mut n, g, d, false)
+    let on: u64 = 0
+    for it in s.startup { if it.on == .Some(true) { on += 1 } }
+    headline(s, mut v, mut n, g, "$on", if on == 1 { "STARTER" } else { "STARTERS" }, "", if on == 1 { "app starts by itself" } else { "apps start by themselves" }, "when you sign in")
+    mono(mut v, mut n, g, 32.0, 506.0, 13.0, dim(), "click one to switch it on or off")
+    let state = ""
+    for it in s.startup { if it.name == s.hover { state = on_text(it.on) } }
+    pupil(mut v, mut n, g, "$on/${s.startup.len()}", if state.is_empty() { "SWITCHED ON" } else { state }, s.hover, true)
+    let order = startup_order(s)
+    let from = first_row(s) * 5
+    for r in 0..std.num.min(order.len() - std.num.min(from, order.len()), NAMES) {
+        if s.age < 500 + r * 40 { break }
+        let it = s.startup[order[from + r]]
+        let x = COL_X + (r % 5).to_f32() * COL_W
+        let y = 706.0 + (r / 5).to_f32() * LINE_H
+        let hot = it.name == s.hover
+        let off = it.on == .Some(false)
+        if hot { lit(mut v, g, x - 12.0, y, COL_W - 8.0, LINE_H) }
+        mono(mut v, mut n, g, x, y + 15.0, 13.0, if off { dim() } else { bone() }, on_text(it.on))
+        mono(mut v, mut n, g, x + 34.0, y + 15.0, 16.0, if hot { red() } else { if off { dim() } else { bone() } }, clip(it.name, 21))
+    }
+    if s.startup.len() > NAMES { note(mut v, mut n, g, 1248.0, 676.0, "${s.startup.len()} found, scroll") }
+}
+
+/// The words of a dialog. No `yes` means there is nothing to confirm.
+pub struct Words { pub title: str, pub lines: Vec<str>, pub yes: str = "", pub no: str = "CANCEL" }
+
+pub fn words(d: Dialog) -> Words {
+    let count = "${d.targets.len()} ${if d.targets.len() == 1 { "process" } else { "processes" }}"
+    let list = clip(bloodtrail.act.list_text(d.targets), 60)
+    match d.ask {
+        .Close => {
+            let w = Words { title: "CLOSE ${d.name}?", lines: ["$count, ${bloodtrail.model.bytes_text(d.mem)}", move list, ""] }
+            match d.windows {
+                .None => w.lines.push("Looking at its windows.")
+                .Some(0) => {
+                    w.lines.push(bloodtrail.sys.QUIET_1.clone())
+                    w.lines.push(bloodtrail.sys.QUIET_2.clone())
+                    w.yes = "FORCE STOP"
+                }
+                .Some(_) => {
+                    w.lines.push(bloodtrail.sys.ASK_1.clone())
+                    w.lines.push("If you have unsaved work, it can ask you first.")
+                    w.yes = "CLOSE IT"
+                }
+            }
+            w
+        }
+        .Force => Words { title: "FORCE STOP ${d.name}?", lines: [count, move list, "", "It ends at once and cannot ask you to save.", "Unsaved work in it will be lost."], yes: "STOP IT NOW" }
+        .Waiting => Words { title: "CLOSING ${d.name}", lines: ["${d.left} of $count still running", "", "If it asks you something, answer it in its own window."], no: "HIDE" }
+        .Closed => Words { title: "${d.name} IS CLOSED", lines: ["It was using ${bloodtrail.model.bytes_text(d.mem)}.", if d.left > 0 { "But it has already started again by itself." } else { "" }], no: "OK" }
+        .Stuck => {
+            let w = Words { title: "${d.name} IS STILL RUNNING", lines: ["${d.left} of $count left", ""], yes: "FORCE STOP", no: "LEAVE IT" }
+            if d.done.refused > 0 { w.lines.push("${bloodtrail.sys.SYSTEM} refused to touch some of it."); w.lines.push("It probably runs with admin rights."); w.yes = "" } else {
+                w.lines.push("It may be waiting for your answer,")
+                w.lines.push(bloodtrail.sys.STAYS.clone())
+            }
+            w
+        }
+        .Switch => if d.turn_on {
+            Words { title: "SWITCH ON ${d.name}?", lines: ["It will start by itself when you sign in.", "", "You can switch it off here again."], yes: "SWITCH ON" }
+        } else {
+            Words { title: "SWITCH OFF ${d.name}?", lines: ["It will no longer start by itself when you sign in.", "", "The program stays, and nothing is deleted.", "You can switch it on here again."], yes: "SWITCH OFF" }
+        }
+        .Fixed => Words { title: d.name.clone(), lines: ["This entry is set for all users or by a policy.", "Changing it needs admin rights,", "and BLOOD TRAIL never asks for them.", "", bloodtrail.sys.FIXED_BY.clone()], no: "OK" }
+        .Failed => Words { title: "${d.name} DID NOT CHANGE", lines: ["${bloodtrail.sys.SYSTEM} did not accept the change,", "or the entry is no longer there."], no: "OK" }
+        .Nothing => Words { title: "", lines: [] }
+    }
+}
+
+fn dialog(s: State, mut v: ui.View<Msg>, mut n: u64, g: Sheet) {
+    let w = words(s.dialog)
+    let all = full(v)
+    v.canvas("scrim", all) { mut c, _t =>
+        let h = all.h
+        c.line(ui.canvas.Pt.new(0.0, h / 2.0), ui.canvas.Pt.new(all.w, h / 2.0), ui.canvas.StrokeStyle { width: h, ink: ui.Color.srgb(10, 9, 9, 0.82) })
+        stroke(mut c, g, 340.0, 400.0, 940.0, 400.0, 300.0, ui.Color.srgb(20, 17, 17, 1.0))
+        stroke(mut c, g, 340.0, 251.5, 940.0, 251.5, 3.0, red())
+        corners(mut c, g, 340.0, 250.0, 600.0, 300.0)
+    }
+    let _ = big(mut v, mut n, g, 370.0, 322.0, 54.0, 540.0, bone(), std.text.upper(clip(w.title, 44)))
+    let y: f32 = 356.0
+    for i in 0..w.lines.len() {
+        if w.lines[i].is_empty() { y += 10.0; continue }
+        mono(mut v, mut n, g, 372.0, y, 16.0, if i < 2 && s.dialog.targets.len() > 0 { dim() } else { bone() }, clip(w.lines[i], 60))
+        y += 23.0
+    }
+    if !w.yes.is_empty() {
+        mark(mut v, mut n, g, s.art, 392.0, 484.0, 200.0, 34.0)
+        mono_mid(mut v, mut n, g, 492.0, 507.0, 17.0, if s.dialog.ready { bone() } else { ui.Color.srgb(222, 214, 200, 0.45) }, w.yes)
+    }
+    v.canvas("no", full(v)) { mut c, _t =>
+        stroke(mut c, g, 672.0, 484.0, 872.0, 484.0, 1.0, dim()); stroke(mut c, g, 672.0, 518.0, 872.0, 518.0, 1.0, dim())
+        stroke(mut c, g, 672.0, 484.0, 672.0, 518.0, 1.0, dim()); stroke(mut c, g, 872.0, 484.0, 872.0, 518.0, 1.0, dim())
+    }
+    mono_mid(mut v, mut n, g, 772.0, 507.0, 17.0, bone(), w.no)
+}
+
+fn on_text(on: Option<bool>) -> str { match on { .Some(true) => "ON", .Some(false) => "OFF", .None => "?" } }
+
+pub fn draw(s: State, mut v: ui.View<Msg>) {
+    let size = v.vp()
+    let g = sheet(size.w, size.h)
+    let n: u64 = 0
+    let bg = v.style(ui.Style { bg: .Some(back()), clip_children: true })
+    v.stack("root", ui.Box { w: .Fill, h: .Fill, style: bg }) { mut v =>
+        match s.page {
+            .Trail => trail_page(s, mut v, mut n, g)
+            .Tasks => tasks_page(s, mut v, mut n, g)
+            .Autopsy => autopsy_page(s, mut v, mut n, g)
+            .Junk => junk_page(s, mut v, mut n, g)
+            .Startup => startup_page(s, mut v, mut n, g)
+            .Kind => kind_page(s, mut v, mut n, g)
+        }
+        header(s, mut v, mut n, g)
+        if s.dialog.ask != .Nothing { dialog(s, mut v, mut n, g) }
+    }
+    v.on_input() { move ev =>
+        let h = hit(s, (ev.x - g.x) / g.k, (ev.y - g.y) / g.k)
+        match ev.kind {
+            .Move => if same(s, h) { .Pass } else { .Send(.Hover(h)) }
+            .Leave => .Send(.Hover(.Nothing))
+            .Down { button, .. } => if button is .Left && h != .Nothing { .Send(.Click(h)) } else { .Pass }
+            .Wheel { dy, .. } => .Send(.Scroll(if dy < 0.0 { -3 } else { 3 }))
+            _ => .Pass
+        }
+    }
+    v.key(ui.KeyIn.Char { ch: '1' }, ui.Mods {}, .Click(.Tab(0)))
+    v.key(ui.KeyIn.Char { ch: '2' }, ui.Mods {}, .Click(.Tab(1)))
+    v.key(ui.KeyIn.Char { ch: '3' }, ui.Mods {}, .Click(.Tab(2)))
+    v.key(ui.KeyIn.Char { ch: '4' }, ui.Mods {}, .Click(.Tab(3)))
+    v.key(ui.KeyIn.Char { ch: 'm' }, ui.Mods {}, .Click(.Memory))
+    v.key(ui.KeyIn.Char { ch: 'c' }, ui.Mods {}, .Click(.Cpu))
+    v.key(ui.KeyIn.Down, ui.Mods {}, .Step(1))
+    v.key(ui.KeyIn.Up, ui.Mods {}, .Step(-1))
+    v.key(ui.KeyIn.Right, ui.Mods {}, .Step(1))
+    v.key(ui.KeyIn.Left, ui.Mods {}, .Step(-1))
+    v.key(ui.KeyIn.Enter, ui.Mods {}, .Open)
+    v.key(ui.KeyIn.Escape, ui.Mods {}, .Click(.Back))
+}
+
+/// Whether hovering `h` would change nothing.
+fn same(s: State, h: Hit) -> bool {
+    match h {
+        .App(i) | .Row(i) | .Shut(i) => i < s.snap.apps.len() && s.snap.apps[i].key == s.hover
+        .Kind(i) => KINDS[i] == s.hover
+        .Item(i) => i < s.startup.len() && s.startup[i].name == s.hover
+        .Rest => s.hover_rest
+        _ => s.hover.is_empty() && !s.hover_rest
+    }
+}
+
+fn go(mut s: State, p: Page) {
+    if s.page == p { return }
+    s.page = p
+    s.age = 0
+    s.fresh = true
+    s.scroll = 0
+    s.hover = ""
+    s.hover_rest = false
+    if p == .Junk { s.junk_on = true }
+    if p == .Startup { s.relist = true }
+}
+
+fn ask_close(mut s: State, i: u64) {
+    if i >= s.snap.apps.len() || !s.snap.apps[i].guard.is_empty() { return }
+    s.dialog = Dialog { ask: .Close, key: s.snap.apps[i].key.clone(), name: s.snap.apps[i].name.clone(), mem: s.snap.apps[i].mem, targets: bloodtrail.act.targets(s.snap.apps[i]) }
+    s.wish = .Look
+}
+
+fn ask_switch(mut s: State, i: u64) {
+    if i >= s.startup.len() { return }
+    let on = s.startup[i].on == .Some(false)
+    s.dialog = Dialog { ask: if s.startup[i].how == .Fixed { .Fixed } else { .Switch }, key: s.startup[i].id(), name: s.startup[i].name.clone(), turn_on: on }
+}
+
+/// Changes the question but keeps what it is about.
+fn turn(mut s: State, a: Ask) {
+    s.dialog.ask = a
+    s.dialog.since = .None
+    s.dialog.ready = false
+}
+
+/// A click while a dialog is open.
+fn reply(mut s: State, yes: bool) {
+    if !yes { s.dialog = Dialog {}; s.wish = .Nothing; return }
+    if !s.dialog.ready { return }
+    match s.dialog.ask {
+        .Close => match s.dialog.windows {
+            .None => {}
+            .Some(0) => turn(mut s, .Force)
+            .Some(_) => s.wish = .Close
+        }
+        .Stuck => { if s.dialog.done.refused == 0 { turn(mut s, .Force) } }
+        .Force => s.wish = .Force
+        .Switch => s.wish = .Switch
+        _ => {}
+    }
+}
+
+/// How many of the shown processes still run.
+pub fn left(s: State) -> u64 {
+    let k: u64 = 0
+    for t in s.dialog.targets {
+        let on = false
+        for a in s.snap.apps { for m in a.members { if m.pid == t.pid && m.created == t.created { on = true } } }
+        if on { k += 1 }
+    }
+    k
+}
+
+/// Looks at a fresh snapshot while something is closing.
+pub fn settle(mut s: State, now: u64) {
+    if s.dialog.ask != .Waiting { return }
+    let k = left(s)
+    s.dialog.left = k
+    if k == 0 {
+        turn(mut s, .Closed)
+        if index_of(s, s.dialog.key) is .Some(i) { s.dialog.left = s.snap.apps[i].procs }
+        return
+    }
+    if s.dialog.since is .Some(t) { if now >= t + 6000 { turn(mut s, .Stuck) } }
+}
+
+pub fn update(mut s: State, m: Msg) {
+    if s.dialog.ask != .Nothing {
+        match m {
+            .Click(.Yes) => reply(mut s, true)
+            .Click(.No) | .Click(.Back) => reply(mut s, false)
+            _ => {}
+        }
+        return
+    }
+    match m {
+        .Hover(h) => {
+            s.hover = match h {
+                .App(i) | .Row(i) | .Shut(i) => if i < s.snap.apps.len() { s.snap.apps[i].key.clone() } else { "" }
+                .Kind(i) => KINDS[i].clone()
+                .Item(i) => if i < s.startup.len() { s.startup[i].name.clone() } else { "" }
+                _ => ""
+            }
+            s.hover_rest = h == .Rest
+            if s.page == .Trail { reveal(mut s) }
+        }
+        .Click(h) => match h {
+            .Tab(0) => go(mut s, .Trail)
+            .Tab(1) => go(mut s, .Tasks)
+            .Tab(2) => go(mut s, .Junk)
+            .Row(i) => toggle(mut s, i)
+            .Sort(i) => { s.sort = i; s.scroll = 0 }
+            .Tab(_) => go(mut s, .Startup)
+            .Memory => { s.cpu = false; s.scroll = 0; arrange(mut s) }
+            .Cpu => { s.cpu = true; s.scroll = 0; arrange(mut s) }
+            .App(i) => { if i < s.snap.apps.len() { s.picked = s.snap.apps[i].key.clone(); s.origin = if s.page == .Tasks { .Tasks } else { .Trail }; go(mut s, .Autopsy) } }
+            .Kind(i) => { s.picked = KINDS[i].clone(); go(mut s, .Kind) }
+            .Shut(i) => ask_close(mut s, i)
+            .Item(i) => ask_switch(mut s, i)
+            .Back => { if s.page == .Autopsy { go(mut s, s.origin) } else { if s.page == .Kind { go(mut s, .Junk) } } }
+            _ => {}
+        }
+        .Scroll(d) | .Step(d) => {
+            let sheet = s.page == .Autopsy || s.page == .Kind
+            if m is .Step(_) && !sheet {
+                // The keys walk along the iris.
+                let q = if s.page == .Tasks { task_dial(s) } else { dial(s) }
+                if q.parts.len() == 0 { return }
+                let last = q.parts.len().to_i64() - 1
+                let at: i64 = if d > 0 { -1 } else { last + 1 }
+                for r in 0..q.parts.len() { if q.parts[r].key == s.hover { at = r.to_i64() } }
+                s.hover = q.parts[std.num.clamp(at + d, 0, last).to_u64()].key.clone()
+                s.hover_rest = false
+                reveal(mut s)
+            } else {
+                let by = if sheet || s.page == .Tasks { d } else { if d > 0 { 1 } else { -1 } }
+                s.scroll = std.num.clamp(first_row(s).to_i64() + by, 0, scroll_max(s).to_i64()).to_u64()
+                if !sheet { s.hover = "" }
+            }
+        }
+        .Open => {
+            if s.page == .Tasks && index_of(s, s.hover) is .Some(i) { toggle(mut s, i) }
+            if s.page == .Trail && index_of(s, s.hover) is .Some(i) { s.picked = s.snap.apps[i].key.clone(); s.origin = .Trail; go(mut s, .Autopsy) }
+            if s.page == .Junk && !s.hover.is_empty() { s.picked = s.hover.clone(); go(mut s, .Kind) }
+        }
+    }
+}
+
+fn carry_out(mut s: State) needs { bloodtrail.sys.Sys } {
+    let w = s.wish
+    s.wish = .Nothing
+    match w {
+        .Nothing => {}
+        .Look => s.dialog.windows = .Some(bloodtrail.act.windows(s.dialog.targets).len())
+        .Close | .Force => {
+            s.dialog.left = s.dialog.targets.len()
+            s.dialog.done = if w == .Close { bloodtrail.act.close(s.dialog.targets) } else { bloodtrail.act.force(s.dialog.targets) }
+            turn(mut s, .Waiting)
+        }
+        .Switch => {
+            let want = s.dialog.turn_on
+            let ok = bloodtrail.startup.set(s.dialog.key, want)
+            // Believe the system, not the call: read the list again.
+            s.startup = bloodtrail.startup.items()
+            let now_on: Option<bool> = .None
+            for it in s.startup { if it.id() == s.dialog.key { now_on = it.on } }
+            if ok && now_on == .Some(want) { s.dialog = Dialog {} } else { turn(mut s, .Failed) }
+        }
+    }
+}
+
+fn toggle(mut s: State, i: u64) {
+    if i >= s.snap.apps.len() { return }
+    s.open = if s.open == s.snap.apps[i].key { "" } else { s.snap.apps[i].key.clone() }
+}
+
+/// The task list's apps in order, for walking through them with the keys.
+fn task_dial(s: State) -> Dial {
+    let d = Dial {}
+    for i in task_order(s) { d.parts.push(Part { key: s.snap.apps[i].key.clone(), amount: 0.0 }) }
+    d
+}
+
+fn on(mut s: State, move m: Msg, move c: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    update(mut s, m)
+    move c
+}
+
+fn ms() -> u64 needs { bloodtrail.sys.Sys } { bloodtrail.sys.now() / 10000 }
+
+fn take(mut s: State, mut scan: bloodtrail.scan.State, me: u32) needs { bloodtrail.sys.Sys } {
+    s.snap = bloodtrail.scan.sample(mut scan)
+    weigh(mut s, me)
+    arrange(mut s)
+}
+
+/// This app's own memory, read the same way as everyone else's.
+fn weigh(mut s: State, me: u32) {
+    s.self_mem = .None
+    for r in s.snap.raw { if r.0 == me { s.self_mem = .Some(r.1) } }
+}
+
+pub fn main() -> u8 {
+    provide { ui.WindowHost, bloodtrail.sys.Sys } {
+        let sh = ui.Window.open(1280.0, 800.0, "BLOOD TRAIL", ui.tokens.Theme.Dark, ui.SurfaceMode.Standard {})
+        if !sh.is_open() { return 2 }
+        let _ = sh.set_min_size(800.0, 500.0)
+        let _ = sh.font(ui.FACE_USER, "Impact", 0)
+        let _ = sh.font(MONO, bloodtrail.sys.MONO_FONT, 0)
+        let scan = bloodtrail.scan.State.new()
+        let me = bloodtrail.sys.Sys.own_pid()
+        let s = State { snap: bloodtrail.scan.sample(mut scan), art: bloodtrail.art.load(mut sh) }
+        weigh(mut s, me)
+        arrange(mut s)
+        s.startup = bloodtrail.startup.items()
+        let w = ui.Scene.open<Msg>(1024, 1280.0, 800.0)
+        let ev: buf<ui.engine.HostEvent> = std.buf.filled<ui.engine.HostEvent>(16, ui.engine.HostEvent { kind: 0, mods: 0, a: 0, b: 0, t_ns: 0 })
+        let type_ = ui.OutlineText { advance: 8.5 }
+        let opened = ms()
+        let sampled = opened
+        let work: Vec<str> = []
+        let at: u64 = 0
+        let open = true
+        while open {
+            let now = ms()
+            if s.fresh { opened = now; s.fresh = false }
+            let moving = s.age < OPENING_MS
+            if moving { s.age = std.num.min(now - std.num.min(opened, now), OPENING_MS); w.invalidate() }
+            if now >= sampled + 1000 || now < sampled {
+                sampled = now
+                take(mut s, mut scan, me)
+                settle(mut s, now)
+                w.invalidate()
+            }
+            if s.wish != .Nothing { carry_out(mut s); w.invalidate() }
+            if s.relist { s.relist = false; s.startup = bloodtrail.startup.items(); w.invalidate() }
+            if s.dialog.ask != .Nothing && !s.dialog.ready {
+                if s.dialog.since is .Some(t) { if now >= t + 400 { s.dialog.ready = true; w.invalidate() } } else { s.dialog.since = .Some(now) }
+            }
+            let busy = s.junk_on && !s.junk_done
+            if busy {
+                if s.junk.is_empty() { s.junk = bloodtrail.junk.places(); s.junk.push(bloodtrail.junk.recycle()); at = 0 }
+                // A slice of the folder walk per frame keeps the window responsive.
+                while at < s.junk.len() && ms() < now + 12 { if bloodtrail.junk.step(mut s.junk[at], mut work, 40) { at += 1 } }
+                if at >= s.junk.len() { s.junk_done = true }
+                w.invalidate()
+            }
+            let kind = w.step_host_with(s, mut sh, draw)
+            if !(kind is ui.engine.FrameKind.Idle) { let _ = sh.present(mut w, kind, w.wants_frame()) }
+            let after = ms()
+            let holding = s.dialog.ask != .Nothing && !s.dialog.ready
+            let wait = if busy || s.wish != .Nothing { 1 } else { if moving || holding { 12 } else { if sampled + 1000 > after { sampled + 1000 - after } else { 1 } } }
+            open = {
+                let into: [ui.engine.HostEvent] = std.buf.slice_mut<ui.engine.HostEvent>(mut ev, 0, 16)
+                sh.poll_inputs_with(wait, mut into, mut w, mut s, type_, draw, on)
+            }
+        }
+        sh.close()
+        0
+    }
+}
