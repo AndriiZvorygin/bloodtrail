@@ -37,6 +37,8 @@ pub const ASK_1: str = "This works like Quit in its own menu."
 pub const STAYS: str = "or it keeps working in the background."
 pub const FIXED_BY: str = "System Settings can do it: Login Items."
 pub const HERE: str = "this mac"
+/// Clear of the three round window buttons, also in the smallest window.
+pub const LOGO_X: f32 = 100.0
 /// Menlo is wider than Consolas. This brings its letters to the same width.
 pub const MONO_FONT: str = "Menlo"
 pub const MONO_FIT: f32 = 0.9135

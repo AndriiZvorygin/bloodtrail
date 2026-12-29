@@ -407,3 +407,4 @@ pub fn connections() -> (Vec<bloodtrail.model.Conn>, bool) needs { Sys } {
     (move out, complete)
 }
 pub const HERE: str = "this pc"
+pub const LOGO_X: f32 = 32.0

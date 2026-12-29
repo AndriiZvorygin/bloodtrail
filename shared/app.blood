@@ -474,7 +474,7 @@ fn corners(mut c: ui.canvas.Ctx, g: Sheet, x: f32, y: f32, w: f32, h: f32) {
 
 fn header(s: State, mut v: ui.View<Msg>, mut n: u64, g: Sheet) {
     let on = red()
-    picture(mut v, mut n, g, 32.0, 12.0, bloodtrail.logo.W / 4.0, bloodtrail.logo.H / 4.0, s.art.logo)
+    picture(mut v, mut n, g, bloodtrail.sys.LOGO_X, 12.0, bloodtrail.logo.W / 4.0, bloodtrail.logo.H / 4.0, s.art.logo)
     let trail = s.page == .Trail || (s.page == .Autopsy && s.origin == .Trail)
     let tasks = s.page == .Tasks || (s.page == .Autopsy && s.origin == .Tasks)
     mono(mut v, mut n, g, 500.0, 30.0, 13.0, if trail { on } else { dim() }, "TRAIL")

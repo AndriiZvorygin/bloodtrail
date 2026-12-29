@@ -39,10 +39,11 @@ jobs:
         run: |
           open -n out/macos/dist/BloodTrail.app; sleep 8; p=$(pgrep -x BloodTrail)
           screencapture -x window.png || true
+          for t in 2 3 4; do osascript -e "tell application \"System Events\" to keystroke \"$t\"" || break; sleep 4; screencapture -x "window$t.png"; done
           ps -o pid,rss,time,etime -p "$p"; footprint "$p" | head -4 || true; sleep 10; ps -o time,etime -p "$p"
           osascript -e 'tell application id "io.github.bloodtrail" to quit' || true
       - if: always()
         run: ls ~/Library/Logs/DiagnosticReports 2>/dev/null | grep -i blood && cat ~/Library/Logs/DiagnosticReports/BloodTrail* | head -150 || true
       - if: always()
         uses: actions/upload-artifact@v4
-        with: { name: "window-${{ matrix.os }}", path: window.png, if-no-files-found: ignore, retention-days: 7 }
+        with: { name: "window-${{ matrix.os }}", path: "window*.png", if-no-files-found: ignore, retention-days: 7 }
