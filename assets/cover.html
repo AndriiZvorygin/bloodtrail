@@ -25,9 +25,15 @@ c.save();c.translate(CX-128*.56,CY-140*.56);c.scale(.56,.56);c.fillStyle=RED;c.f
 const polys=[];{let p=[];for(let i=0;i<SHAPES.length;i++){if(SHAPES[i]===-1){polys.push(p);p=[]}else{p.push([SHAPES[i]/10,SHAPES[++i]/10])}}if(p.length)polys.push(p)}
 const L=document.createElement('canvas');L.width=1280;L.height=640;const l=L.getContext('2d');
 function word(from,to,x,y,w){const s=w/(to-from);l.beginPath();for(const p of polys){if(p[0][0]<from-1||p[0][0]>to+1)continue;p.forEach((q,i)=>l[i?'lineTo':'moveTo'](x+(q[0]-from)*s,y+q[1]*s));l.closePath()}l.fillStyle=BONE;l.fill('evenodd');return 102*s}
-const h=word(184,446,56,58,470);word(477,713,56,58+h+12,470);
-l.globalCompositeOperation='destination-out';for(let i=0;i<5200;i++){const r=rnd();l.globalAlpha=.55+.45*rnd();l.fillRect(56+rnd()*470,50+rnd()*430,r<.93?1:1+rnd()*4,r<.93?1:1+rnd()*2)}
+const h=183;word(477,713,56,58+h+14,470);
+l.globalCompositeOperation='destination-out';for(let i=0;i<2900;i++){const r=rnd();l.globalAlpha=.55+.45*rnd();l.fillRect(56+rnd()*470,246+rnd()*234,r<.93?1:1+rnd()*4,r<.93?1:1+rnd()*2)}
 c.drawImage(L,0,0);
+// BLOOD: narrow red letters whose edges slipped in the press
+{const B=document.createElement('canvas');B.width=640;B.height=260;const b=B.getContext('2d');b.font='200px Impact, "Arial Narrow", sans-serif';b.fillStyle=RED;b.textBaseline='alphabetic';
+ let x=0;const at=[];for(const q of 'BLOOD'){const m=b.measureText(q);at.push([q,x+m.actualBoundingBoxLeft]);x+=m.actualBoundingBoxLeft+m.actualBoundingBoxRight+11}
+ const m=b.measureText('O'),top=m.actualBoundingBoxAscent,low=m.actualBoundingBoxDescent;for(const [q,k] of at)b.fillText(q,k,top+4);
+ const W=x-11,H=top+low,sx=470/W,sy=h/H;
+ for(let i=0;i<5;i++){const x0=at[i][1]-5,x1=i<4?at[i+1][1]-5:W+5;let y=0,d=0;while(y<H+6){const t=3+rnd()*12;d=rnd()<.42?0:(rnd()-.5)*(rnd()<.14?6:2.4);c.drawImage(B,x0,y,x1-x0,t,56+(x0+d)*sx,58+(y-4)*sy,(x1-x0)*sx,t*sy+.6);y+=t}}}
 c.fillStyle=BONE;c.font='19px Consolas, Menlo, monospace';c.fillText('See what your apps do',58,526);c.fillText('behind your back.',58,552);
 c.fillStyle='#8b8378';c.font='15px Consolas, Menlo, monospace';c.fillText('Free. Windows and Mac.',58,590);
 </script>

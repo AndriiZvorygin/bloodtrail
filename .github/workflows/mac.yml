@@ -1,6 +1,6 @@
 # Builds the Mac version, then runs it on both kinds of Mac and compares its numbers with macOS's own tools.
 name: mac
-on: { push: { branches: [main], paths: [shared/**, macos/**, assets/**, .github/workflows/mac.yml] }, workflow_dispatch: {} }
+on: { push: { branches: [main], paths: [shared/**, macos/**, assets/icon-1024.png, .github/workflows/mac.yml] }, workflow_dispatch: {} }
 permissions: { contents: read }
 concurrency: { group: mac, cancel-in-progress: true }
 jobs:
