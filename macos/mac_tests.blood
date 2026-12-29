@@ -49,3 +49,8 @@ test "launchctl answers in both of its styles" {
     assert bloodtrail.startup.is_off(s, "com.c") == .Some(true) && bloodtrail.startup.is_off(s, "com.d") == .Some(false)
     assert bloodtrail.startup.is_off(s, "com") == .None
 }
+
+test "agents are shown without the company part" {
+    assert bloodtrail.startup.short("com.veertu.anka.addons.locale") == "anka.addons.locale"
+    assert bloodtrail.startup.short("com.a.b") == "b" && bloodtrail.startup.short("runner-provisioner") == "runner-provisioner"
+}

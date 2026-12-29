@@ -107,6 +107,7 @@ fn ignore(mut _s: State, move _m: Msg, move c: ui.Cmds<Msg>) -> ui.Cmds<Msg> { m
 
 pub fn main() -> u8 {
     provide { ui.WindowHost, bloodtrail.sys.Sys } {
+        bloodtrail.sys.prepare()
         let sh = ui.Window.open(1920.0, 1200.0, "BLOOD TRAIL", ui.tokens.Theme.Dark, ui.SurfaceMode.Standard {})
         if !sh.is_open() { return 2 }
         let _ = sh.font(ui.FACE_USER, "Impact", 0)

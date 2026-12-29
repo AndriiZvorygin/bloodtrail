@@ -24,6 +24,15 @@ pub fn is_off(said: str, label: str) -> Option<bool> {
     .Some(rest.starts_with("disabled") || rest.starts_with("true"))
 }
 
+/// `com.company.product.part` reads as `product.part`: the start is the same for all of a company's agents.
+pub fn short(label: str) -> str {
+    let p = label.split(".")
+    if p.len() < 3 { return label.clone() }
+    let out = p[2].clone()
+    for i in 3..p.len() { out.push("."); out.push(p[i]) }
+    out
+}
+
 fn folder(mut out: Vec<Item>, dir: str, from: str, said: Option<str>) needs { bloodtrail.sys.Sys } {
     if !bloodtrail.sys.exists(dir) { return }
     let .Some(es) = bloodtrail.sys.list(dir) else { return }
@@ -34,7 +43,7 @@ fn folder(mut out: Vec<Item>, dir: str, from: str, said: Option<str>) needs { bl
         // The others wait until something needs them.
         if !a.1 { continue }
         let on: Option<bool> = if said is .Some(s) { .Some(!(is_off(s, a.0) ?? a.2)) } else { .None }
-        out.push(Item { name: a.0.clone(), from: from.clone(), on, how: .Switch, place: move place, value: a.0.clone() })
+        out.push(Item { name: short(a.0), from: from.clone(), on, how: .Switch, place: move place, value: a.0.clone() })
     }
 }
 

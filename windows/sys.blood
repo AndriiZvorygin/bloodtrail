@@ -44,6 +44,7 @@ pub extern service Sys {
     fn find_first(@ptr path: [u16], level: i32, @ptr mut data: [u8], op: i32, filter: u64, flags: u32) -> u64 = "FindFirstFileExW"
     fn find_next(h: u64, @ptr mut data: [u8]) -> i32 = "FindNextFileW"
     fn find_close(h: u64) -> i32 = "FindClose"
+    fn set_env(@ptr name: [u16], @ptr value: [u16]) -> i32 = "SetEnvironmentVariableW"
     fn last_error() -> u32 = "GetLastError"
     fn disk_free(@ptr path: [u16], mut avail: u64, mut total: u64, mut free: u64) -> i32 = "GetDiskFreeSpaceExW"
     fn recycle(path: u64, mut info: RecycleInfo) -> i32 = "SHQueryRecycleBinW"
@@ -87,6 +88,14 @@ pub fn text_at(b: [u8], at: u64, bytes: u64) -> str {
         i += 2
     }
     std.utf16.utf16_to_utf8_lossy(u.view_of())
+}
+
+/// Before the window opens. Plain grey smoothing of letters: the coloured kind takes 32 MB more.
+/// Set for this process only.
+pub fn prepare() needs { Sys } {
+    let name = wide("BLOOD_UI_CLEARTYPE")
+    let off = wide("0")
+    let _ = Sys.set_env(name, off)
 }
 
 pub fn now() -> u64 needs { Sys } {

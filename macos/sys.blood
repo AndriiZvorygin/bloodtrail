@@ -46,6 +46,9 @@ pub const MONO_UP: f32 = 0.92
 
 fn text(b: Vec<u8>, n: u64) -> str { std.text.from_utf8_slice(b.view_of()[0..std.num.min(n, b.len())]) catch { Malformed => "" } }
 
+/// Before the window opens. Nothing to do on a Mac.
+pub fn prepare() {}
+
 pub fn now() -> u64 needs { Sys } { Sys.now() }
 
 /// macOS keeps its own programs here.
