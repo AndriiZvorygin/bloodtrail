@@ -12,7 +12,7 @@ blood build bloodtrail.app.main --release -o "$D/BloodTrail"
 blood build bloodtrail.cli.main --release -o dist/bt
 blood build bloodtrail.trial.main --release -o dist/try
 # The drawing library travels beside the program, so nobody has to install it.
-mkdir -p "$D/fonts"; cp ../../linux/fonts/* "$D/fonts/"
+mkdir -p "$D/fonts"; cp ../../linux/fonts/* "$D/fonts/"; mkdir -p "$D/licenses"; cp ../../LICENSE ../../licenses/* "$D/licenses/"
 cp /usr/local/lib/libwgpu_native.so "$D/"; strip "$D/libwgpu_native.so"
 patchelf --set-rpath '$ORIGIN' "$D/BloodTrail"; patchelf --set-rpath '$ORIGIN/BloodTrail' dist/bt dist/try
 tar -C dist -czf dist/BloodTrail-linux-x86_64.tar.gz BloodTrail
