@@ -24,6 +24,7 @@ pactl list source-outputs | grep -E '^Source|Source:|process.id'
 # Both recorders are one program, so the second is looked at after the first has stopped.
 ok "a microphone in use" "$("$T" devices $m)" "IN USE NOW,unknown"; ok "a camera in use" "$("$T" devices $c)" "unknown,IN USE NOW"
 kill $m; sleep 1; ok "recording the speakers is not a microphone" "$("$T" devices $o)" "unknown,unknown"; kill $o $c
+echo "== work of 100 readings, $(ls -d /proc/[0-9]* | wc -l) processes"; time "$T" samples "$(printf "%0100d" 0)"
 echo "== startup files"
 export HOME_WAS=$HOME; X="$H/home"; U="$X/.config/autostart"; mkdir -p "$X" "$H/xdg/autostart"
 printf '[Desktop Entry]\nType=Application\nName=For all\nExec=true\n' > "$H/xdg/autostart/all.desktop"; printf '[Desktop Entry]\nName=Plumbing\nNoDisplay=true\n' > "$H/xdg/autostart/hid.desktop"; cp -r "$H/xdg" "$H/xdg.was"
