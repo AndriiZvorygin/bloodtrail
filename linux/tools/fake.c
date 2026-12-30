@@ -26,3 +26,4 @@ u bt_dir_next(u d, b *o, size_t c, u *s, uint32_t *k) { (void)d; if (at++ > 2) r
 u bt_agent(const b *p, size_t n, b *o, size_t c, uint32_t *f) { (void)p; (void)n; (void)o; (void)c; *f = 0; return 0; }
 int64_t bt_disabled(b *o, size_t c) { (void)o; (void)c; return 0; } int32_t bt_switch(const b *l, size_t n, int32_t v) { (void)l; (void)n; (void)v; return 0; }
 int64_t bt_mic(u *o, size_t c) { (void)c; o[0] = 401; return 1; }
+int64_t bt_cam(u *o, size_t c) { (void)c; o[0] = 401; return 1; }

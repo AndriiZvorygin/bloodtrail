@@ -375,9 +375,32 @@ int32_t bt_switch(const uint8_t *label, size_t n, int32_t on) {
     return 1;
 }
 
-// Processes that use a microphone or a camera at this moment. -1 if it cannot say.
-// Reads which devices are open: /dev/snd/* and /dev/video*.
+// Ask the audio server which programs are recording now, like macOS asks CoreAudio. An
+// /dev/snd fd scan cannot tell: the audio server holds it as its backend, so every program
+// looks idle while the server looks busy. pactl covers both PulseAudio and PipeWire's
+// Pulse compatibility layer. Returns -1 if no server answers, so the app shows "unknown"
+// instead of a wrong guess.
 int64_t bt_mic(uint64_t *out, size_t cap) {
+    FILE *p = popen("pactl list source-outputs 2>/dev/null", "r"); if (!p) return -1;
+    char line[4096]; int64_t count = 0; int answered = 0;
+    while (fgets(line, sizeof line, p)) {
+        char *q = strstr(line, "application.process.id");
+        if (!q) continue;
+        q += strlen("application.process.id");
+        while (*q == ' ' || *q == '=' || *q == '"') q++;
+        uint64_t pid = 0;
+        while (*q >= '0' && *q <= '9') { pid = pid * 10 + (uint64_t)(*q - '0'); q++; }
+        if (pid > 0) { answered = 1; int dup = 0; for (int64_t i = 0; i < count; i++) if (out[i] == pid) { dup = 1; break; }
+            if (!dup && count < (int64_t)cap) out[count++] = pid; }
+    }
+    int rc = pclose(p);
+    if (rc != 0 && !answered) return -1;
+    return count;
+}
+
+// A program with a camera open holds a /dev/video* fd. Unlike audio there is no server to
+// ask, and no fd holder means no use, so the scan is honest here.
+int64_t bt_cam(uint64_t *out, size_t cap) {
     DIR *d = opendir("/proc"); if (!d) return -1;
     struct dirent *e; int64_t count = 0;
     while ((e = readdir(d))) {
@@ -391,7 +414,7 @@ int64_t bt_mic(uint64_t *out, size_t cap) {
             char t[64]; ssize_t n = readlink(l, t, sizeof t - 1);
             if (n <= 0) continue;
             t[n] = 0;
-            if (!strncmp(t, "/dev/snd/", 9) || !strncmp(t, "/dev/video", 10)) { uses = 1; break; }
+            if (!strncmp(t, "/dev/video", 10)) { uses = 1; break; }
         }
         closedir(fd);
         if (uses && count < (int64_t)cap) out[count++] = (uint64_t)pid;

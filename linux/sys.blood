@@ -25,6 +25,7 @@ pub extern service Sys {
     fn disabled(mut out: [u8]) -> i64 = "bt_disabled"
     fn switch(label: [u8], on: i32) -> i32 = "bt_switch"
     fn mic(mut out: [u64]) -> i64 = "bt_mic"
+    fn cam(mut out: [u64]) -> i64 = "bt_cam"
 }
 
 /// Words and measures that differ between systems.
@@ -214,10 +215,20 @@ pub fn disabled_text() -> Option<str> needs { Sys } {
 
 pub fn switch_agent(label: str, on: bool) -> bool needs { Sys } { Sys.switch(label, if on { 1 } else { 0 }) != 0 }
 
-/// Processes using a microphone or a camera now. `.None` if Linux cannot say.
+/// Processes using a microphone now. `.None` if Linux cannot say.
 pub fn mic_pids() -> Option<Vec<u32>> needs { Sys } {
     let raw = Vec.filled<u64>(256, 0)
     let n = Sys.mic(mut raw)
+    if n < 0 { return .None }
+    let out: Vec<u32> = []
+    for i in 0..n.to_u64() { out.push(raw[i].to_u32()) }
+    .Some(move out)
+}
+
+/// Processes with a camera open now. `.None` if Linux cannot say.
+pub fn cam_pids() -> Option<Vec<u32>> needs { Sys } {
+    let raw = Vec.filled<u64>(256, 0)
+    let n = Sys.cam(mut raw)
     if n < 0 { return .None }
     let out: Vec<u32> = []
     for i in 0..n.to_u64() { out.push(raw[i].to_u32()) }

@@ -1,12 +1,19 @@
 /// Microphone and camera. Linux keeps no history that programs may read, so only a use happening now can be shown.
-/// Camera is left unknown: /dev/video* is shared, and no program can tell which one owns it.
+/// The microphone comes from the audio server (pactl covers PipeWire's Pulse layer); the camera
+/// from an open /dev/video* fd, which is honest here because no server holds it when idle.
 namespace bloodtrail.scan
 
 fn uses(mut apps: Vec<bloodtrail.model.App>) needs { bloodtrail.sys.Sys } {
-    let .Some(live) = bloodtrail.sys.mic_pids() else { return }
-    for i in 0..apps.len() {
-        let on = false
-        for m in apps[i].members { if live.contains(m.pid) { on = true } }
-        if on { apps[i].mic = .InUse }
+    match bloodtrail.sys.mic_pids() {
+        .Some(live) => for i in 0..apps.len() {
+            for m in apps[i].members { if live.contains(m.pid) { apps[i].mic = .InUse; break } }
+        }
+        .None => {}
+    }
+    match bloodtrail.sys.cam_pids() {
+        .Some(live) => for i in 0..apps.len() {
+            for m in apps[i].members { if live.contains(m.pid) { apps[i].cam = .InUse; break } }
+        }
+        .None => {}
     }
 }
