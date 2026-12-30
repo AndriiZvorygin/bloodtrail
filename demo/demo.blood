@@ -110,8 +110,8 @@ pub fn main() -> u8 {
         bloodtrail.sys.prepare()
         let sh = ui.Window.open(1920.0, 1200.0, "BLOOD TRAIL", ui.tokens.Theme.Dark, ui.SurfaceMode.Standard {})
         if !sh.is_open() { return 2 }
-        let _ = sh.font(ui.FACE_USER, "Impact", 0)
-        let _ = sh.font(MONO, bloodtrail.sys.MONO_FONT, 0)
+        let _ = sh.font(ui.FACE_USER, bloodtrail.sys.head_font(), 0)
+        let _ = sh.font(MONO, bloodtrail.sys.mono_font(), 0)
         let gone = ""
         let base = bloodtrail.sys.now()
         let beat: u64 = 0

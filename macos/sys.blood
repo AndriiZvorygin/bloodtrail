@@ -40,8 +40,12 @@ pub const FIXED_BY: str = "System Settings can do it: Login Items."
 pub const HERE: str = "this mac"
 /// Clear of the three round window buttons, also in the smallest window.
 pub const LOGO_X: f32 = 100.0
+/// The headline font, its size against Impact, and its height above the line.
+pub fn head_font() -> str { "Impact" }
+pub const HEAD_FIT: f32 = 1.0
+pub const HEAD_UP: f32 = 1.009
 /// Menlo is wider than Consolas. This brings its letters to the same width.
-pub const MONO_FONT: str = "Menlo"
+pub fn mono_font() -> str { "Menlo" }
 pub const MONO_FIT: f32 = 0.9135
 pub const MONO_UP: f32 = 0.92
 

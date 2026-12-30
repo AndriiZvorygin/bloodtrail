@@ -353,9 +353,9 @@ fn segment(s: State, x: f32, y: f32) -> Hit {
 fn text(mut v: ui.View<Msg>, mut n: u64, g: Sheet, x: f32, base: f32, size: f32, face: u8, ink: ui.Color, body: str) {
     if body.is_empty() { return }
     // Distance from the top of the line to the baseline, as a share of the size.
-    let up: f32 = if face == ui.FACE_USER { 1.009 } else { bloodtrail.sys.MONO_UP }
+    let up: f32 = if face == ui.FACE_USER { bloodtrail.sys.HEAD_UP } else { bloodtrail.sys.MONO_UP }
     // Whole sixteenths of a point, as the text engine stores them, so widths agree.
-    let fit: f32 = if face == MONO { bloodtrail.sys.MONO_FIT } else { 1.0 }
+    let fit: f32 = if face == MONO { bloodtrail.sys.MONO_FIT } else { if face == ui.FACE_USER { bloodtrail.sys.HEAD_FIT } else { 1.0 } }
     let want = (size * fit * g.k * 16.0).to_u64().to_f32() / 16.0
     let drawn = std.num.min(want, 240.0)
     let st = v.style(ui.Style { color: .Some(ink), font: ui.Font { size_pt: drawn, face, explicit_face: true }, scale: want / drawn, anchor_x: 0.0, anchor_y: 0.0 })
@@ -409,7 +409,7 @@ fn mono_end(mut v: ui.View<Msg>, mut n: u64, g: Sheet, right: f32, base: f32, si
 
 fn big_w(mut v: ui.View<Msg>, size: f32, body: str) -> f32 {
     // Measured at one size and scaled, so growing numbers do not fill the cache.
-    v.measure_text(body, ui.Font { size_pt: 100.0, face: ui.FACE_USER, explicit_face: true }) * size / 100.0
+    v.measure_text(body, ui.Font { size_pt: 100.0, face: ui.FACE_USER, explicit_face: true }) * size * bloodtrail.sys.HEAD_FIT / 100.0
 }
 
 /// Condensed text no wider than `max`.
@@ -1380,8 +1380,8 @@ pub fn main() -> u8 {
         let sh = ui.Window.open(1280.0, 800.0, "BLOOD TRAIL", ui.tokens.Theme.Dark, ui.SurfaceMode.Standard {})
         if !sh.is_open() { return 2 }
         let _ = sh.set_min_size(800.0, 500.0)
-        let _ = sh.font(ui.FACE_USER, "Impact", 0)
-        let _ = sh.font(MONO, bloodtrail.sys.MONO_FONT, 0)
+        let _ = sh.font(ui.FACE_USER, bloodtrail.sys.head_font(), 0)
+        let _ = sh.font(MONO, bloodtrail.sys.mono_font(), 0)
         let scan = bloodtrail.scan.State.new()
         let me = bloodtrail.sys.Sys.own_pid()
         let s = State { snap: bloodtrail.scan.sample(mut scan), art: bloodtrail.art.load(mut sh) }

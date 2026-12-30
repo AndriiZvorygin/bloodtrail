@@ -1,7 +1,7 @@
 #!/bin/bash
 # Compares BLOOD TRAIL's numbers with Linux's own tools and prints every mismatch.  Usage: bash linux/tools/verify.sh [path to bt]
 cd "$(dirname "$0")/../.."; T=$(mktemp -d); trap 'rm -rf "${T:?}"' EXIT; B=${1:-out/linux/dist/bt}; [ -x "$B" ] || { echo "Build first: bash linux/build.sh release"; exit 1; }
-"$B" --tsv --live > "$T/bt" || exit 1
+"$B" --tsv > "$T/bt" || exit 1
 for d in /proc/[0-9]*; do a=$(awk '/^Anonymous:/{print $2}' "$d/smaps_rollup" 2>/dev/null); [ -n "$a" ] && echo "${d#/proc/} $a"; done > "$T/smaps"
 ss -tnpH state established > "$T/ss"; free -b > "$T/free"; ps -e --no-headers | wc -l > "$T/ps"
 echo "== memory per process (off by more than 5% and 3 MB)"
@@ -16,3 +16,5 @@ echo "== processes"; awk -F'\t' '$1=="procs"{print "  ours " $2}' "$T/bt"; echo 
 echo "== memory used"; awk -F'\t' '$1=="mem_used"{printf "  ours %.0f MB\n",$2/1048576}' "$T/bt"; awk '/^Mem/{printf "  free %.0f MB\n",($2-$7)/1048576}' "$T/free"
 echo "== disk free"; awk -F'\t' '$1=="disk_free"{printf "  ours %d MB\n",$2/1048576}' "$T/bt"; df -B1M --output=avail / | tail -1 | awk '{print "  df   "$1" MB"}'
 echo "== cpu"; awk -F'\t' '$1=="cpu_total"{t=$2}$1=="cpu_busy"{b=$2}END{printf "  ours %.1f%% busy\n",b*100/t}' "$T/bt"; vmstat 1 2 | tail -1 | awk '{print "  vmstat " 100-$15-$16 "% busy"}'
+echo "== folders (KB on the disk)"
+awk -F'\t' '$1=="junk"&&$7!=""{print $4"\t"$6"\t"$7}' "$T/bt" | while IFS=$'\t' read -r b d p; do k=$(find "$p" -type f -printf '%i %k\n' 2>/dev/null | sort -u | awk '{s+=$2}END{print s+0}'); [ "$b" = unknown ] && echo "  unknown (refused $d): $p" || echo "  ours $((b/1024)), find $k (refused $d): $p"; done

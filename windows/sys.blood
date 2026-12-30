@@ -397,7 +397,11 @@ pub const QUIET_2: str = "If it sits by the clock, quit it there: that is safer.
 pub const ASK_1: str = "This works like its own X button."
 pub const STAYS: str = "or it keeps working by the clock."
 pub const FIXED_BY: str = "Task Manager can do it: Startup apps."
-pub const MONO_FONT: str = "Consolas"
+/// The headline font, its size against Impact, and its height above the line.
+pub fn head_font() -> str { "Impact" }
+pub const HEAD_FIT: f32 = 1.0
+pub const HEAD_UP: f32 = 1.009
+pub fn mono_font() -> str { "Consolas" }
 pub const MONO_FIT: f32 = 1.0
 pub const MONO_UP: f32 = 0.92
 

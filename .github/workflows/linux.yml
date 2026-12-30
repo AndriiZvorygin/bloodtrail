@@ -1,4 +1,4 @@
-# Probe of a Linux version: builds it, then runs it on a second machine that has no wgpu-native, and compares its numbers with Linux's own tools.
+# Builds the Linux version, then runs it on a second machine that has no wgpu-native, and compares its numbers with Linux's own tools.
 name: linux
 on: { push: { branches: [linux-probe] }, workflow_dispatch: {} }
 permissions: { contents: read }
@@ -26,7 +26,7 @@ jobs:
       - name: What it needs from the system
         run: |
           cd out/linux/dist/BloodTrail; for f in BloodTrail libwgpu_native.so; do echo "== $f"; readelf -d "$f" | grep -E 'NEEDED|RUNPATH|RPATH'; objdump -T "$f" | grep -oE 'GLIBC_[0-9.]+' | sort -uV | tail -1; done
-      - run: cd out/linux/dist && tar -czf linux.tgz BloodTrail-linux-x86_64.tar.gz bt
+      - run: cd out/linux/dist && tar -czf linux.tgz BloodTrail-linux-x86_64.tar.gz bt try
       - uses: actions/upload-artifact@v4
         with: { name: linux, path: out/linux/dist/linux.tgz, retention-days: 14 }
   numbers:
@@ -45,6 +45,20 @@ jobs:
         run: |
           python3 -c "import socket,time; s=[socket.create_connection(('github.com',443)) for _ in range(3)]; time.sleep(25)" & sleep 2
           bash linux/tools/verify.sh dist/bt; bash linux/tools/verify.sh dist/bt
+  changes:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { name: linux, path: dist }
+      - run: cd dist && tar -xzf linux.tgz && tar -xzf BloodTrail-linux-x86_64.tar.gz
+      - run: sudo apt-get update -q && sudo apt-get install -yq --no-install-recommends xvfb openbox xterm pulseaudio pulseaudio-utils fonts-dejavu-core
+      - name: Close, switch, listen
+        run: |
+          Xvfb :99 -screen 0 1400x900x24 >/dev/null 2>&1 & sleep 1; export DISPLAY=:99; openbox >/dev/null 2>&1 & sleep 1
+          DISPLAY=:99 bash linux/tools/try.sh dist
   window:
     needs: build
     runs-on: ubuntu-24.04
@@ -53,17 +67,19 @@ jobs:
       - uses: actions/download-artifact@v4
         with: { name: linux, path: dist }
       - run: cd dist && tar -xzf linux.tgz && tar -xzf BloodTrail-linux-x86_64.tar.gz
-      - run: sudo apt-get update -q && sudo apt-get install -yq --no-install-recommends xvfb openbox weston xdotool imagemagick mesa-vulkan-drivers vulkan-tools fonts-dejavu-core
+      - run: sudo apt-get update -q && sudo apt-get install -yq --no-install-recommends xvfb openbox weston xterm xdotool imagemagick mesa-vulkan-drivers vulkan-tools fonts-dejavu-core
       - name: Window
         run: |
-          export DISPLAY=:99; Xvfb :99 -screen 0 1400x900x24 >/dev/null 2>&1 & sleep 2; export DISPLAY=:99
-          openbox >/dev/null 2>&1 & sleep 1; vulkaninfo --summary 2>/dev/null | grep -E 'deviceName|driverInfo' || true
-          dist/BloodTrail/BloodTrail > app.log 2>&1 & p=$!; sleep 12
+          export DISPLAY=:99 HOME=$(mktemp -d) XDG_CURRENT_DESKTOP=GNOME; unset XDG_CONFIG_HOME XDG_CACHE_HOME; Xvfb :99 -screen 0 1400x900x24 >/dev/null 2>&1 & sleep 1
+          export DISPLAY=:99 HOME=$(mktemp -d); mkdir -p "$HOME/.cache/pip"; dd if=/dev/zero of="$HOME/.cache/pip/a" bs=1M count=43 2>/dev/null
+          openbox >/dev/null 2>&1 & sleep 1; xterm -e sleep 200 & dist/BloodTrail/BloodTrail > app.log 2>&1 & p=$!; sleep 9
           if ! kill -0 $p; then wait $p; echo "ended with $?"; cat app.log; exit 1; fi
-          import -window root window1.png
-          for k in 2 3 4; do xdotool search --name 'BLOOD TRAIL' windowactivate --sync key $k || true; sleep 3; import -window root "window$k.png"; done
-          cat app.log; ps -o pid,rss,time,etime -p $p; grep Anonymous /proc/$p/smaps_rollup; sleep 10; ps -o time,etime -p $p
-          xdotool search --name 'BLOOD TRAIL' getwindowgeometry; kill $p
+          w=$(xdotool search --name 'BLOOD TRAIL' | tail -1); shot() { import -window root "window$1.png"; }; key() { xdotool windowactivate --sync $w key $1; sleep 3; }
+          shot 1; key 2; shot 2; key 4; shot 4; key 3; shot 3
+          dd if=/dev/zero of="$HOME/.cache/pip/b" bs=1M count=900 2>/dev/null; key 1; key 3; shot 3again
+          t() { ps -o cputimes= -p $p; }; ps -o rss,time,etime -p $p; grep Anonymous /proc/$p/smaps_rollup; key 1; sleep 3
+          j() { awk '{print $14+$15}' /proc/$p/stat; }; a=$(j); sleep 15; b=$(j); xdotool windowminimize $w; sleep 2; c=$(j); sleep 15; d=$(j); echo "15 s of 100 Hz ticks: open $((b-a)), minimised $((d-c))"
+          cat app.log; kill $p
       - name: Window as on GNOME
         run: |
           export XDG_RUNTIME_DIR=$(mktemp -d); chmod 700 "$XDG_RUNTIME_DIR"; Xvfb :98 -screen 0 1400x900x24 >/dev/null 2>&1 &
