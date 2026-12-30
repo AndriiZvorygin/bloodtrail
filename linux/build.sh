@@ -12,6 +12,6 @@ blood build bloodtrail.app.main --release -o "$D/BloodTrail"
 blood build bloodtrail.cli.main --release -o dist/bt
 # The drawing library travels beside the program, so nobody has to install it.
 cp /usr/local/lib/libwgpu_native.so "$D/"; strip "$D/libwgpu_native.so"
-patchelf --set-rpath '$ORIGIN' "$D/BloodTrail"
+patchelf --set-rpath '$ORIGIN' "$D/BloodTrail"; patchelf --set-rpath '$ORIGIN/BloodTrail' dist/bt
 tar -C dist -czf dist/BloodTrail-linux-x86_64.tar.gz BloodTrail
 ls -l "$D" dist
