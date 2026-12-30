@@ -1,6 +1,9 @@
 # Builds the Linux version, then runs it on a second machine that has no wgpu-native, and compares its numbers with Linux's own tools.
 name: linux
-on: { push: { branches: [linux-probe] }, workflow_dispatch: {} }
+on:
+  push: { branches: [main], paths: [shared/**, linux/**, licenses/**, .github/workflows/linux.yml] }
+  pull_request: { paths: [shared/**, linux/**, licenses/**, .github/workflows/linux.yml] }
+  workflow_dispatch: {}
 permissions: { contents: read }
 concurrency: { group: linux, cancel-in-progress: true }
 jobs:

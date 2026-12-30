@@ -52,7 +52,7 @@ Download the file for your system from [Releases](../../releases).
 | Download | 1.8 MB | 1.9 MB | the same file | 4 MB |
 | Its own memory | 87 MB | 47 MB | 42 to 52 MB | 72 MB |
 
-On Windows the very first launch takes about 98 MB, later ones 87 MB. With the window open and idle, it used between 0 and 1% of one CPU core; the more processes you run, the more it has to read. While the window is hidden or minimised, it looks ten times less often. Memory is private memory on Windows and the footprint on Mac. On Linux it is the program's own memory without shared files; a graphics driver may add to it.
+On Windows the very first launch takes about 98 MB, later ones 87 MB. With the window open and idle, it used between 0 and 1% of one CPU core on Windows, and about 2% on an Intel Mac with 418 processes; the more processes you run, the more it has to read. While the window is hidden or minimised, it looks ten times less often: 0.2% on the same Mac. Memory is private memory on Windows and the footprint on Mac. On Linux it is the program's own memory without shared files; a graphics driver may add to it.
 
 The Mac figures come from GitHub's test machines, which have no Retina screen. On a Retina screen the window has four times as many pixels, and [one MacBook Pro measured 175 to 247 MB](https://github.com/YAN-XBT/bloodtrail/issues/4), most of it graphics memory.
 
