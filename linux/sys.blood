@@ -1,0 +1,133 @@
+/// What the program asks of Linux, through `linux.c`. A probe: it reads, and changes nothing at all.
+namespace bloodtrail.sys
+
+pub extern service Sys {
+    fn prepare() = "bt_prepare"
+    fn now() -> u64 = "bt_now"
+    fn own_pid() -> u32 = "bt_own_pid"
+    fn memory(mut total: u64, mut used: u64) -> i32 = "bt_memory"
+    fn cpu(mut idle: u64, mut kernel: u64, mut user: u64) -> i32 = "bt_cpu"
+    fn disk(mut avail: u64, mut total: u64) -> i32 = "bt_disk"
+    fn procs(mut out: [u64]) -> i64 = "bt_procs"
+    fn path(pid: u32, mut out: [u8]) -> u64 = "bt_path"
+    fn started(pid: u32) -> u64 = "bt_started"
+    fn tcp(mut out: [u8]) -> i64 = "bt_tcp"
+}
+
+/// Words and measures that differ between systems.
+pub const SYSTEM: str = "Linux"
+pub const OTHER: str = "Linux and other"
+pub const TCP_NOTE: str = "tcp only"
+pub const QUIET_1: str = "This test version cannot close programs."
+pub const QUIET_2: str = "Close it from its own window."
+pub const ASK_1: str = "This test version cannot close programs."
+pub const STAYS: str = "or it keeps working in the background."
+pub const FIXED_BY: str = "Your desktop's own settings can do it."
+pub const HERE: str = "this pc"
+pub const LOGO_X: f32 = 32.0
+/// As wide as Menlo, which was drawn from it.
+pub const MONO_FONT: str = "DejaVu Sans Mono"
+pub const MONO_FIT: f32 = 0.9135
+pub const MONO_UP: f32 = 0.92
+
+fn text(b: Vec<u8>, n: u64) -> str { std.text.from_utf8_slice(b.view_of()[0..std.num.min(n, b.len())]) catch { Malformed => "" } }
+
+/// Before the window opens.
+pub fn prepare() needs { Sys } { Sys.prepare() }
+
+pub fn now() -> u64 needs { Sys } { Sys.now() }
+
+pub fn system_root() -> str { "/usr/lib/systemd/" }
+
+/// (total, used) bytes.
+pub fn memory_use() -> Option<(u64, u64)> needs { Sys } {
+    let t: u64 = 0
+    let u: u64 = 0
+    if Sys.memory(mut t, mut u) == 0 { return .None }
+    .Some((t, u))
+}
+
+/// (idle, system including idle, user) in 100 ns units.
+pub fn cpu_times() -> Option<(u64, u64, u64)> needs { Sys } {
+    let i: u64 = 0
+    let k: u64 = 0
+    let u: u64 = 0
+    if Sys.cpu(mut i, mut k, mut u) == 0 { return .None }
+    .Some((i, k, u))
+}
+
+/// (free, total) bytes of the disk the system is on.
+pub fn system_disk() -> Option<(u64, u64)> needs { Sys } {
+    let a: u64 = 0
+    let t: u64 = 0
+    if Sys.disk(mut a, mut t) == 0 { return .None }
+    .Some((a, t))
+}
+
+/// Every process. Those of other users carry no path, and the kernel's own threads no memory.
+pub fn snapshot() -> Option<Vec<bloodtrail.model.Proc>> needs { Sys } {
+    let room: u64 = 2048
+    for _try in 0..5u64 {
+        let raw = Vec.filled<u64>(room * 9, 0)
+        let n = Sys.procs(mut raw)
+        if n < 0 { return .None }
+        if n.to_u64() > room { room = n.to_u64() + 256; continue }
+        let out: Vec<bloodtrail.model.Proc> = []
+        for i in 0..n.to_u64() {
+            let at = i * 9
+            let p = bloodtrail.model.Proc { pid: raw[at].to_u32(), ppid: raw[at + 1].to_u32(), session: raw[at + 2].to_u32(), created: raw[at + 3], cpu: raw[at + 4], private_ws: raw[at + 5], readable: raw[at + 6] == 1, name: short_name(raw[at + 7], raw[at + 8]) }
+            if p.readable {
+                p.path = full_path(p.pid)
+                if p.path is .Some(f) { p.name = bloodtrail.model.file_name(f) }
+            }
+            out.push(move p)
+        }
+        return .Some(move out)
+    }
+    .None
+}
+
+fn short_name(a: u64, b: u64) -> str {
+    let out: Vec<u8> = []
+    for w in [a, b] { for i in 0..8u64 { let c = ((w >> (i * 8)) & 255).to_u8(); if c == 0 { return text(out, out.len()) }; out.push(c) } }
+    text(out, out.len())
+}
+
+fn full_path(pid: u32) -> Option<str> needs { Sys } {
+    let buf = Vec.filled<u8>(4096, 0)
+    let n = Sys.path(pid, mut buf)
+    if n == 0 { return .None }
+    .Some(text(buf, n))
+}
+
+/// `snapshot` has already filled in every path Linux shows.
+pub fn process_path(_pid: u32) -> Option<str> { .None }
+
+pub fn description(_path: str) -> Option<str> { .None }
+
+/// Every open connection to other machines, and whether all of them could be read.
+/// Those of other users' programs carry pid 0: Linux does not say whose they are.
+pub fn connections() -> (Vec<bloodtrail.model.Conn>, bool) needs { Sys } {
+    let out: Vec<bloodtrail.model.Conn> = []
+    let room: u64 = 1024
+    for _try in 0..5u64 {
+        let buf = Vec.filled<u8>(room * 24, 0)
+        let n = Sys.tcp(mut buf)
+        if n < 0 { return (move out, false) }
+        if n.to_u64() > room { room = n.to_u64() + 256; continue }
+        bloodtrail.model.parse_linux_tcp(mut out, buf.view_of(), n.to_u64())
+        return (move out, true)
+    }
+    (move out, false)
+}
+
+/// When the process with this pid started. `.None` if it is gone.
+pub fn started(pid: u32) -> Option<u64> needs { Sys } {
+    let t = Sys.started(pid)
+    if t == 0 { .None } else { .Some(t) }
+}
+
+/// The probe closes nothing.
+pub fn closers() -> Vec<(u64, u32)> { [] }
+pub fn ask_close(_w: u64) -> bool { false }
+pub fn stop(_pid: u32, _born: u64) -> Option<bool> { .Some(false) }

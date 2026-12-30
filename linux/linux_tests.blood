@@ -1,0 +1,35 @@
+namespace bloodtrail.model
+
+fn p(pid: u32, ppid: u32, path: str) -> Proc { Proc { pid, ppid, created: pid.to_u64(), private_ws: 10, path: .Some(path.clone()), name: file_name(path), session: 1000 } }
+
+test "helpers join their app and the system stays apart" {
+    let ps: Vec<Proc> = [
+        p(1, 0, "/usr/lib/systemd/systemd"),
+        p(40, 1, "/usr/lib/systemd/systemd"),
+        p(41, 40, "/usr/bin/pipewire"),
+        p(50, 40, "/usr/bin/gnome-shell"),
+        p(60, 50, "/opt/google/chrome/chrome"),
+        p(61, 60, "/opt/google/chrome/chrome"),
+        p(70, 40, "/usr/libexec/gnome-terminal-server"),
+        p(71, 70, "/usr/bin/bash"),
+        p(72, 71, "/usr/bin/node"),
+        p(80, 50, "/home/a/.steam/steam"),
+        p(81, 80, "/home/a/.steam/steamapps/common/Game/game"),
+    ]
+    let a = group(ps, "/usr/lib/systemd/", Map.new())
+    assert a.len() == 4
+    assert a[0].name == "chrome" && a[0].procs == 2
+    assert a[1].name == "node" && a[2].name == "steam" && a[3].name == "game"
+}
+
+test "connections keep their owner and skip this pc" {
+    let b = Vec.filled<u8>(72, 0)
+    let one: [u8; 12] = [7, 1, 0, 0, 4, 0, 1, 187, 8, 8, 4, 4]
+    for i in 0..12u64 { b[i] = one[i] }
+    b[28] = 4; b[32] = 127; b[35] = 1
+    b[52] = 6; b[55] = 80; b[56] = 32; b[57] = 1; b[71] = 5
+    let out: Vec<Conn> = []
+    parse_linux_tcp(mut out, b.view_of(), 3)
+    assert out.len() == 2 && out[0].addr == "8.8.4.4" && out[0].port == 443 && out[0].pid == 263
+    assert out[1].addr == "2001::5" && out[1].port == 80 && out[1].pid == 0
+}

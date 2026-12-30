@@ -1,0 +1,15 @@
+/// Not written yet: the probe lists no programs that start by themselves.
+namespace bloodtrail.startup
+
+@derive(Copy, Eq) pub enum How { Fixed, Switch, Store }
+
+pub struct Item {
+    pub name: str, pub from: str, pub on: Option<bool>
+    pub how: How = .Fixed
+    pub place: str = ""
+    pub value: str = ""
+}
+
+pub fn Item.id(it: bloodtrail.startup.Item) -> str { "${it.from}|${it.place}|${it.value}|${it.name}" }
+pub fn items() -> Vec<Item> { [] }
+pub fn set(_id: str, _on: bool) -> bool { false }

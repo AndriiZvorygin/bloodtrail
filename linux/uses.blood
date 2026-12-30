@@ -1,0 +1,4 @@
+/// Microphone and camera. Not written yet: every app stays at "unknown".
+namespace bloodtrail.scan
+
+fn uses(mut _apps: Vec<bloodtrail.model.App>) {}

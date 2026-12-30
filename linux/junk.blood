@@ -1,0 +1,18 @@
+/// Not written yet: the probe lists no folders.
+namespace bloodtrail.junk
+
+pub const KINDS: [str; 5] = ["Temp files", "Browser cache", "Discord cache", "Developer cache", "Trash"]
+
+pub struct Item {
+    pub kind: str
+    pub label: str
+    pub path: str
+    pub bytes: Option<u64>
+    pub files: u64 = 0
+    pub denied: u64 = 0
+}
+
+pub fn places() -> Vec<Item> { [] }
+pub fn step(mut _it: Item, mut _todo: Vec<str>, _budget: u64) -> bool { true }
+pub fn measure(mut _it: Item) {}
+pub fn recycle() -> Item { Item { kind: KINDS[4].clone(), label: "Your Trash", path: "", bytes: .None } }
