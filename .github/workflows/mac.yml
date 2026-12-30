@@ -37,12 +37,18 @@ jobs:
         run: bash macos/tools/verify.sh
       - name: Reported mistakes stay fixed
         run: bash macos/tools/issues.sh
-      - name: Work while hidden and while open
+      - name: Work while open and while hidden
         run: |
-          t() { ps -o time= -p "$1"; }; echo "processes: $(ps -ax | wc -l)"
-          for how in -j -n; do
-            open $how out/macos/dist/BloodTrail.app; sleep 7; p=$(pgrep -x BloodTrail); a=$(t $p); sleep 30; echo "$how: $a to $(t $p) in 30 s"; kill $p; sleep 1
-          done
+          cat > hide.swift <<'S'
+          import AppKit
+          let a = NSRunningApplication(processIdentifier: Int32(CommandLine.arguments[1])!)!
+          if CommandLine.arguments[2] == "hide" { _ = a.hide() }
+          RunLoop.current.run(until: Date(timeIntervalSinceNow: 1)); print("hidden: \(a.isHidden)")
+          S
+          swiftc hide.swift -o hide; t() { ps -o time= -p "$p"; }; echo "processes: $(ps -ax | wc -l)"
+          open -n out/macos/dist/BloodTrail.app; sleep 8; p=$(pgrep -x BloodTrail)
+          for how in show hide; do ./hide $p $how; sleep 2; a=$(t); sleep 30; echo "$how: $a to $(t) in 30 s"; done
+          sample $p 3 -mayDie 2>/dev/null | sed -n '/Call graph/,/Total number/p' | head -40; kill $p; sleep 1
       - name: Window
         run: |
           open -n out/macos/dist/BloodTrail.app; sleep 8; p=$(pgrep -x BloodTrail)
