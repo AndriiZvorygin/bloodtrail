@@ -13,6 +13,8 @@ pub struct Item {
     pub files: u64 = 0
     /// Folders macOS refused to list. Above zero, `bytes` is a lower bound.
     pub denied: u64 = 0
+    /// Files with several names, already counted.
+    pub twins: Set<u64> = Set.new()
 }
 
 /// Name, folder under ~/Library/Caches, folder under ~/Library/Application Support.
@@ -27,26 +29,31 @@ const CHROMIUM: [(str, str, str); 7] = [
 ]
 
 /// Kind, label, folder under your home.
-const FIXED: [(str, str, str); 9] = [
-    ("Discord cache", "Discord", "Library/Application Support/discord/Cache"),
-    ("Discord cache", "Discord code", "Library/Application Support/discord/Code Cache"),
-    ("Discord cache", "Discord GPU", "Library/Application Support/discord/GPUCache"),
+const FIXED: [(str, str, str); 8] = [
     ("Developer cache", "Xcode builds", "Library/Developer/Xcode/DerivedData"),
     ("Developer cache", "Homebrew downloads", "Library/Caches/Homebrew"),
     ("Developer cache", "npm", ".npm/_cacache"),
     ("Developer cache", "Yarn", "Library/Caches/Yarn"),
+    ("Developer cache", "pnpm", "Library/Caches/pnpm"),
+    ("Developer cache", "CocoaPods", "Library/Caches/CocoaPods"),
     ("Developer cache", "pip", "Library/Caches/pip"),
     ("Developer cache", "Go builds", "Library/Caches/go-build"),
 ]
 
+const DISCORD: [(str, str); 3] = [("Discord", "discord"), ("Discord PTB", "discordptb"), ("Discord Canary", "discordcanary")]
+
+/// Firefox and what is built from it.
+const FOXES: [(str, str); 2] = [("Firefox", "Firefox"), ("Zen", "zen")]
+
+/// A folder that is really a link to another place is left out.
 fn found(mut out: Vec<Item>, kind: str, label: str, path: str) needs { bloodtrail.sys.Sys } {
-    if bloodtrail.sys.exists(path) { out.push(Item { kind: kind.clone(), label: label.clone(), path: path.clone(), bytes: .None }) }
+    if bloodtrail.sys.real_folder(path) { out.push(Item { kind: kind.clone(), label: label.clone(), path: path.clone(), bytes: .None }) }
 }
 
 fn profiles(root: str) -> Vec<str> needs { bloodtrail.sys.Sys } {
     let out: Vec<str> = []
     if bloodtrail.sys.exists(root) { if bloodtrail.sys.list(root) is .Some(es) {
-        for e in es { if e.dir && !e.link && (e.name == "Default" || e.name.starts_with("Profile ")) { out.push(e.name.clone()) } }
+        for e in es { if e.dir && !e.link && (e.name == "Default" || e.name == "Guest Profile" || e.name.starts_with("Profile ")) { out.push(e.name.clone()) } }
     } }
     out
 }
@@ -59,6 +66,12 @@ pub fn places() -> Vec<Item> needs { bloodtrail.sys.Sys } {
     let home = bloodtrail.sys.home()
     if home.is_empty() { return out }
     for f in FIXED { found(mut out, f.0, f.1, "$home/${f.2}") }
+    for d in DISCORD {
+        let root = "$home/Library/Application Support/${d.1}"
+        found(mut out, "Discord cache", d.0, "$root/Cache")
+        found(mut out, "Discord cache", "${d.0} code", "$root/Code Cache")
+        found(mut out, "Discord cache", "${d.0} GPU", "$root/GPUCache")
+    }
     for b in CHROMIUM {
         let caches = "$home/Library/Caches/${b.1}"
         let data = "$home/Library/Application Support/${b.2}"
@@ -70,15 +83,18 @@ pub fn places() -> Vec<Item> needs { bloodtrail.sys.Sys } {
         found(mut out, "Browser cache", "${b.0} shaders", "$data/ShaderCache")
         found(mut out, "Browser cache", "${b.0} Skia shaders", "$data/GrShaderCache")
     }
-    let fox = "$home/Library/Caches/Firefox/Profiles"
-    if bloodtrail.sys.exists(fox) { if bloodtrail.sys.list(fox) is .Some(es) {
-        for e in es { if e.dir && !e.link { found(mut out, "Browser cache", "Firefox ${e.name}", "$fox/${e.name}/cache2") } }
-    } }
+    for f in FOXES {
+        let fox = "$home/Library/Caches/${f.1}/Profiles"
+        if bloodtrail.sys.exists(fox) { if bloodtrail.sys.list(fox) is .Some(es) {
+            for e in es { if e.dir && !e.link { found(mut out, "Browser cache", "${f.0} ${e.name}", "$fox/${e.name}/cache2") } }
+        } }
+    }
     out
 }
 
 /// Adds up file sizes under `it.path`, listing at most `budget` folders per call. True when finished.
-/// `todo` holds the folders still to visit and must start empty. Links are not followed, so nothing counts twice.
+/// `todo` holds the folders still to visit and must start empty. Links are not followed, and a file with
+/// several names counts once, so nothing counts twice.
 pub fn step(mut it: Item, mut todo: Vec<str>, budget: u64) -> bool needs { bloodtrail.sys.Sys } {
     if it.path.is_empty() { return true }
     if todo.is_empty() { todo.push(it.path.clone()) }
@@ -93,7 +109,7 @@ pub fn step(mut it: Item, mut todo: Vec<str>, budget: u64) -> bool needs { blood
         let sum = it.bytes.unwrap_or(0)
         for e in es {
             if e.dir { if !e.link { todo.push("$dir/${e.name}") } } else {
-                sum += e.size
+                if e.twin == 0 || it.twins.insert(e.twin) { sum += e.size }
                 it.files += 1
             }
         }

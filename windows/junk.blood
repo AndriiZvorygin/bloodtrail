@@ -23,12 +23,9 @@ const CHROMIUM: [(str, str); 7] = [
     ("Opera GX", "%LOCALAPPDATA%\\Opera Software\\Opera GX Stable"),
 ]
 
-const FIXED: [(str, str, str); 13] = [
+const FIXED: [(str, str, str); 10] = [
     ("Temp files", "Your temp folder", "%TEMP%"),
     ("Temp files", "Windows temp folder", "%SystemRoot%\\Temp"),
-    ("Discord cache", "Discord", "%APPDATA%\\discord\\Cache"),
-    ("Discord cache", "Discord code", "%APPDATA%\\discord\\Code Cache"),
-    ("Discord cache", "Discord GPU", "%APPDATA%\\discord\\GPUCache"),
     ("GPU shader cache", "NVIDIA DirectX", "%LOCALAPPDATA%\\NVIDIA\\DXCache"),
     ("GPU shader cache", "NVIDIA OpenGL", "%LOCALAPPDATA%\\NVIDIA\\GLCache"),
     ("GPU shader cache", "NVIDIA per driver", "%USERPROFILE%\\AppData\\LocalLow\\NVIDIA\\PerDriverVersion\\DXCache"),
@@ -39,23 +36,35 @@ const FIXED: [(str, str, str); 13] = [
     ("GPU shader cache", "Windows DirectX", "%LOCALAPPDATA%\\D3DSCache"),
 ]
 
+const DISCORD: [(str, str); 3] = [("Discord", "discord"), ("Discord PTB", "discordptb"), ("Discord Canary", "discordcanary")]
+
+/// Firefox and what is built from it.
+const FOXES: [(str, str); 2] = [("Firefox", "Mozilla\\Firefox"), ("Zen", "zen")]
+
 fn exists(path: str) -> bool needs { bloodtrail.sys.Sys } { bloodtrail.sys.find(path).is_some() }
 
+/// A folder that is really a link to another place is left out.
 fn found(mut out: Vec<Item>, kind: str, label: str, path: str) needs { bloodtrail.sys.Sys } {
-    if exists(path) { out.push(Item { kind: kind.clone(), label: label.clone(), path: path.clone(), bytes: .None }) }
+    if (bloodtrail.sys.find(path) ?? 1024) & 1040 == 16 { out.push(Item { kind: kind.clone(), label: label.clone(), path: path.clone(), bytes: .None }) }
 }
 
 /// The folders present on this PC. Sizes are not measured yet.
 pub fn places() -> Vec<Item> needs { bloodtrail.sys.Sys } {
     let out: Vec<Item> = []
     for f in FIXED { if bloodtrail.sys.expand(f.2) is .Some(p) { found(mut out, f.0, f.1, p) } }
+    for d in DISCORD {
+        let .Some(root) = bloodtrail.sys.expand("%APPDATA%\\${d.1}") else { continue }
+        found(mut out, "Discord cache", d.0, "$root\\Cache")
+        found(mut out, "Discord cache", "${d.0} code", "$root\\Code Cache")
+        found(mut out, "Discord cache", "${d.0} GPU", "$root\\GPUCache")
+    }
     for b in CHROMIUM {
         let .Some(root) = bloodtrail.sys.expand(b.1) else { continue }
         if !exists(root) { continue }
         found(mut out, "GPU shader cache", "${b.0} shaders", "$root\\ShaderCache")
         found(mut out, "GPU shader cache", "${b.0} Skia shaders", "$root\\GrShaderCache")
         let profiles: Vec<str> = [root.clone()]
-        if bloodtrail.sys.list(root) is .Some(es) { for e in es { if e.dir && !e.link && (e.name == "Default" || e.name.starts_with("Profile ")) { profiles.push("$root\\${e.name}") } } }
+        if bloodtrail.sys.list(root) is .Some(es) { for e in es { if e.dir && !e.link && (e.name == "Default" || e.name == "Guest Profile" || e.name.starts_with("Profile ")) { profiles.push("$root\\${e.name}") } } }
         for p in profiles {
             let who = if p == root { b.0.clone() } else { "${b.0} ${bloodtrail.model.stem(p)}" }
             found(mut out, "Browser cache", who, "$p\\Cache")
@@ -63,16 +72,18 @@ pub fn places() -> Vec<Item> needs { bloodtrail.sys.Sys } {
             found(mut out, "Browser cache", "$who GPU", "$p\\GPUCache")
         }
     }
-    if bloodtrail.sys.expand("%LOCALAPPDATA%\\Mozilla\\Firefox\\Profiles") is .Some(root) {
+    for f in FOXES {
+        let .Some(root) = bloodtrail.sys.expand("%LOCALAPPDATA%\\${f.1}\\Profiles") else { continue }
         if exists(root) { if bloodtrail.sys.list(root) is .Some(es) {
-            for e in es { if e.dir && !e.link { found(mut out, "Browser cache", "Firefox ${e.name}", "$root\\${e.name}\\cache2") } }
+            for e in es { if e.dir && !e.link { found(mut out, "Browser cache", "${f.0} ${e.name}", "$root\\${e.name}\\cache2") } }
         } }
     }
     out
 }
 
 /// Adds up file sizes under `it.path`, listing at most `budget` folders per call. True when finished.
-/// `todo` holds the folders still to visit and must start empty. Links are not followed, so nothing counts twice.
+/// `todo` holds the folders still to visit and must start empty. Links are not followed.
+/// A file with several names on the disk counts once per name: Windows does not say so in a folder listing.
 pub fn step(mut it: Item, mut todo: Vec<str>, budget: u64) -> bool needs { bloodtrail.sys.Sys } {
     if it.path.is_empty() { return true }
     if todo.is_empty() { todo.push(it.path.clone()) }

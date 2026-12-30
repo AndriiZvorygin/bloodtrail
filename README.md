@@ -50,13 +50,16 @@ Download the file for your system from [Releases](../../releases).
 | Download | 1.8 MB | 1.9 MB | the same file |
 | Its own memory | 87 MB | 47 MB | 42 to 52 MB |
 
-On Windows the very first launch takes about 98 MB, later ones 87 MB. With the window open and idle, it used between 0 and 1% of one CPU core. Memory is private memory on Windows and the footprint on Mac. The Mac figures come from GitHub's test machines.
+On Windows the very first launch takes about 98 MB, later ones 87 MB. With the window open and idle, it used between 0 and 1% of one CPU core; the more processes you run, the more it has to read. While the window is hidden or minimised, it looks ten times less often. Memory is private memory on Windows and the footprint on Mac.
+
+The Mac figures come from GitHub's test machines, which have no Retina screen. On a Retina screen the window has four times as many pixels, and [one MacBook Pro measured 175 to 247 MB](https://github.com/YAN-XBT/bloodtrail/issues/4), most of it graphics memory.
 
 ## What it can't see
 
 - Only TCP connections are counted, not UDP. That leaves out QUIC, which browsers use a lot.
 - Windows: services and scheduled tasks are not listed. Startup items for all users are shown, but switching them needs admin rights, so it can't.
 - Mac: servers are shown only for your own programs. Login items from System Settings are not listed. The microphone shows only "in use now", from macOS 14.2, and camera use is unknown.
+- Mac: startup items that run on a schedule or watch a folder are listed and marked. Those that only wait to be asked are not.
 - Mac: the Trash may show as unknown, because macOS protects it.
 
 ## Build it yourself

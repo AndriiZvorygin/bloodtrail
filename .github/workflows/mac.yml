@@ -35,6 +35,14 @@ jobs:
         run: out/macos/dist/bt
       - name: Compare with macOS
         run: bash macos/tools/verify.sh
+      - name: Reported mistakes stay fixed
+        run: bash macos/tools/issues.sh
+      - name: Work while hidden and while open
+        run: |
+          t() { ps -o time= -p "$1"; }; echo "processes: $(ps -ax | wc -l)"
+          for how in -j -n; do
+            open $how out/macos/dist/BloodTrail.app; sleep 7; p=$(pgrep -x BloodTrail); a=$(t $p); sleep 30; echo "$how: $a to $(t $p) in 30 s"; kill $p; sleep 1
+          done
       - name: Window
         run: |
           open -n out/macos/dist/BloodTrail.app; sleep 8; p=$(pgrep -x BloodTrail)

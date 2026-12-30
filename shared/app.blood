@@ -29,6 +29,8 @@ pub struct Dialog {
     pub left: u64 = 0
     /// Switch the startup entry on rather than off.
     pub turn_on: bool = false
+    /// The entry starts at sign in, not on its own schedule.
+    pub at_login: bool = true
     /// When it appeared, in ms. It takes a yes only a moment later, so a double click cannot confirm.
     pub since: Option<u64> = .None
     pub ready: bool = false
@@ -58,6 +60,7 @@ pub struct State {
     pub age: u64 = 0
     pub fresh: bool = true
     pub junk: Vec<bloodtrail.junk.Item> = []
+    /// The folders are to be measured, the first time or again.
     pub junk_on: bool = false
     pub junk_done: bool = false
     pub startup: Vec<bloodtrail.startup.Item> = []
@@ -1031,11 +1034,12 @@ fn startup_page(s: State, mut v: ui.View<Msg>, mut n: u64, g: Sheet) {
     let d = dial(s)
     eye(s, mut v, mut n, g, d, false)
     let on: u64 = 0
-    for it in s.startup { if it.on == .Some(true) { on += 1 } }
-    headline(s, mut v, mut n, g, "$on", if on == 1 { "STARTER" } else { "STARTERS" }, "", if on == 1 { "app starts by itself" } else { "apps start by themselves" }, "when you sign in")
+    let later = false
+    for it in s.startup { if it.on == .Some(true) { on += 1; if !it.when.is_empty() { later = true } } }
+    headline(s, mut v, mut n, g, "$on", if on == 1 { "STARTER" } else { "STARTERS" }, "", if on == 1 { "app starts by itself" } else { "apps start by themselves" }, if later { "when you sign in, or later" } else { "when you sign in" })
     mono(mut v, mut n, g, 32.0, 506.0, 13.0, dim(), "click one to switch it on or off")
     let state = ""
-    for it in s.startup { if it.name == s.hover { state = on_text(it.on) } }
+    for it in s.startup { if it.name == s.hover { state = if it.when.is_empty() { on_text(it.on) } else { "${std.text.upper(it.when)}, ${on_text(it.on)}" } } }
     pupil(mut v, mut n, g, "$on/${s.startup.len()}", if state.is_empty() { "SWITCHED ON" } else { state }, s.hover, true)
     let order = startup_order(s)
     let from = first_row(s) * 5
@@ -1089,9 +1093,9 @@ pub fn words(d: Dialog) -> Words {
             w
         }
         .Switch => if d.turn_on {
-            Words { title: "SWITCH ON ${d.name}?", lines: ["It will start by itself when you sign in.", "", "You can switch it off here again."], yes: "SWITCH ON" }
+            Words { title: "SWITCH ON ${d.name}?", lines: [if d.at_login { "It will start by itself when you sign in." } else { "It will run by itself again, the way it was set up." }, "", "You can switch it off here again."], yes: "SWITCH ON" }
         } else {
-            Words { title: "SWITCH OFF ${d.name}?", lines: ["It will no longer start by itself when you sign in.", "", "The program stays, and nothing is deleted.", "You can switch it on here again."], yes: "SWITCH OFF" }
+            Words { title: "SWITCH OFF ${d.name}?", lines: [if d.at_login { "It will no longer start by itself when you sign in." } else { "It will no longer run by itself." }, "", "The program stays, and nothing is deleted.", "You can switch it on here again."], yes: "SWITCH OFF" }
         }
         .Fixed => Words { title: d.name.clone(), lines: ["This entry is set for all users or by a policy.", "Changing it needs admin rights,", "and BLOOD TRAIL never asks for them.", "", bloodtrail.sys.FIXED_BY.clone()], no: "OK" }
         .Failed => Words { title: "${d.name} DID NOT CHANGE", lines: ["${bloodtrail.sys.SYSTEM} did not accept the change,", "or the entry is no longer there."], no: "OK" }
@@ -1183,13 +1187,14 @@ fn same(s: State, h: Hit) -> bool {
 
 fn go(mut s: State, p: Page) {
     if s.page == p { return }
+    // Coming back from the folders of one kind is not a new look.
+    if p == .Junk && s.page != .Kind { s.junk_on = true }
     s.page = p
     s.age = 0
     s.fresh = true
     s.scroll = 0
     s.hover = ""
     s.hover_rest = false
-    if p == .Junk { s.junk_on = true }
     if p == .Startup { s.relist = true }
 }
 
@@ -1202,7 +1207,7 @@ fn ask_close(mut s: State, i: u64) {
 fn ask_switch(mut s: State, i: u64) {
     if i >= s.startup.len() { return }
     let on = s.startup[i].on == .Some(false)
-    s.dialog = Dialog { ask: if s.startup[i].how == .Fixed { .Fixed } else { .Switch }, key: s.startup[i].id(), name: s.startup[i].name.clone(), turn_on: on }
+    s.dialog = Dialog { ask: if s.startup[i].how == .Fixed { .Fixed } else { .Switch }, key: s.startup[i].id(), name: s.startup[i].name.clone(), turn_on: on, at_login: s.startup[i].when.is_empty() }
 }
 
 /// Changes the question but keeps what it is about.
@@ -1388,6 +1393,10 @@ pub fn main() -> u8 {
         let type_ = ui.OutlineText { advance: 8.5 }
         let opened = ms()
         let sampled = opened
+        let looked = opened
+        // The walk through the junk folders. A repeated one fills `again`, and the old sizes stay up until it is done.
+        let walking = false
+        let again: Vec<bloodtrail.junk.Item> = []
         let work: Vec<str> = []
         let at: u64 = 0
         let open = true
@@ -1396,30 +1405,54 @@ pub fn main() -> u8 {
             if s.fresh { opened = now; s.fresh = false }
             let moving = s.age < OPENING_MS
             if moving { s.age = std.num.min(now - std.num.min(opened, now), OPENING_MS); w.invalidate() }
-            if now >= sampled + 1000 || now < sampled {
-                sampled = now
-                take(mut s, mut scan, me)
-                settle(mut s, now)
-                w.invalidate()
+            if now >= looked + 1000 || now < looked {
+                looked = now
+                // Nobody sees a hidden window, so it is kept up to date only roughly.
+                let seen = bloodtrail.sys.seen() || s.dialog.ask != .Nothing
+                if seen || now >= sampled + 10000 || now < sampled {
+                    sampled = now
+                    take(mut s, mut scan, me)
+                    settle(mut s, now)
+                    if seen { w.invalidate() }
+                }
             }
             if s.wish != .Nothing { carry_out(mut s); w.invalidate() }
             if s.relist { s.relist = false; s.startup = bloodtrail.startup.items(); w.invalidate() }
             if s.dialog.ask != .Nothing && !s.dialog.ready {
                 if s.dialog.since is .Some(t) { if now >= t + 400 { s.dialog.ready = true; w.invalidate() } } else { s.dialog.since = .Some(now) }
             }
-            let busy = s.junk_on && !s.junk_done
+            if s.junk_on {
+                s.junk_on = false
+                if !walking {
+                    let list = bloodtrail.junk.places()
+                    list.push(bloodtrail.junk.recycle())
+                    if s.junk_done { again = move list } else { s.junk = move list }
+                    work = []
+                    at = 0
+                    walking = true
+                }
+            }
+            let busy = walking
             if busy {
-                if s.junk.is_empty() { s.junk = bloodtrail.junk.places(); s.junk.push(bloodtrail.junk.recycle()); at = 0 }
+                let first = !s.junk_done
+                let count = if first { s.junk.len() } else { again.len() }
                 // A slice of the folder walk per frame keeps the window responsive.
-                while at < s.junk.len() && ms() < now + 12 { if bloodtrail.junk.step(mut s.junk[at], mut work, 40) { at += 1 } }
-                if at >= s.junk.len() { s.junk_done = true }
+                while at < count && ms() < now + 12 {
+                    let done = if first { bloodtrail.junk.step(mut s.junk[at], mut work, 40) } else { bloodtrail.junk.step(mut again[at], mut work, 40) }
+                    if done { at += 1 }
+                }
+                if at >= count {
+                    if !first { s.junk = move again; again = [] }
+                    s.junk_done = true
+                    walking = false
+                }
                 w.invalidate()
             }
             let kind = w.step_host_with(s, mut sh, draw)
             if !(kind is ui.engine.FrameKind.Idle) { let _ = sh.present(mut w, kind, w.wants_frame()) }
             let after = ms()
             let holding = s.dialog.ask != .Nothing && !s.dialog.ready
-            let wait = if busy || s.wish != .Nothing { 1 } else { if moving || holding { 12 } else { if sampled + 1000 > after { sampled + 1000 - after } else { 1 } } }
+            let wait = if busy || s.wish != .Nothing { 1 } else { if moving || holding { 12 } else { if looked + 1000 > after { looked + 1000 - after } else { 1 } } }
             open = {
                 let into: [ui.engine.HostEvent] = std.buf.slice_mut<ui.engine.HostEvent>(mut ev, 0, 16)
                 sh.poll_inputs_with(wait, mut into, mut w, mut s, type_, draw, on)

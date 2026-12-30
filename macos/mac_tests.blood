@@ -50,6 +50,11 @@ test "launchctl answers in both of its styles" {
     assert bloodtrail.startup.is_off(s, "com") == .None
 }
 
+test "agents that wait to be asked are left out" {
+    assert bloodtrail.startup.when(1) == .Some("") && bloodtrail.startup.when(5) == .Some("") && bloodtrail.startup.when(6) == .Some("scheduled")
+    assert bloodtrail.startup.when(8) == .Some("watching") && bloodtrail.startup.when(0) == .None && bloodtrail.startup.when(2) == .None
+}
+
 test "agents are shown without the company part" {
     assert bloodtrail.startup.short("com.veertu.anka.addons.locale") == "anka.addons.locale"
     assert bloodtrail.startup.short("com.a.b") == "b" && bloodtrail.startup.short("runner-provisioner") == "runner-provisioner"

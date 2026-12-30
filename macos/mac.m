@@ -140,6 +140,15 @@ int64_t bt_tcp(uint32_t pid, uint8_t *out, size_t cap) {
     free(f); return count;
 }
 
+// 0 while no window of this program can be seen: hidden, minimised or fully covered.
+int32_t bt_seen(void) {
+    @autoreleasepool {
+        if (NSApp == nil) return 1;
+        for (NSWindow *w in NSApp.windows) if (w.isVisible && (w.occlusionState & NSWindowOcclusionStateVisible)) return 1;
+        return 0;
+    }
+}
+
 // Programs with a window or a menu bar icon. These can be asked to quit.
 int64_t bt_apps(uint64_t *out, size_t cap) {
     @autoreleasepool {
@@ -169,14 +178,16 @@ int32_t bt_kill(uint32_t pid, uint64_t born) {
 uint64_t bt_home(uint8_t *out, size_t cap) { @autoreleasepool { return put(NSHomeDirectory(), out, cap); } }
 uint64_t bt_temp(uint8_t *out, size_t cap) { @autoreleasepool { return put([NSTemporaryDirectory() stringByStandardizingPath], out, cap); } }
 
-int32_t bt_exists(const uint8_t *p, size_t n) { char c[PATH_MAX]; struct stat s; return cpath(p, n, c) && lstat(c, &s) == 0; }
+// 0 nothing there, 1 something, 2 a folder itself and not a link to one.
+int32_t bt_exists(const uint8_t *p, size_t n) { char c[PATH_MAX]; struct stat s; return cpath(p, n, c) && lstat(c, &s) == 0 ? (S_ISDIR(s.st_mode) ? 2 : 1) : 0; }
 
 // Folder listing: names and sizes only. No file is ever opened.
 uint64_t bt_dir_open(const uint8_t *p, size_t n) { char c[PATH_MAX]; return cpath(p, n, c) ? (uint64_t)(uintptr_t)opendir(c) : 0; }
 void bt_dir_close(uint64_t d) { if (d) closedir((DIR *)(uintptr_t)d); }
 
 // Length of the next name, 0 at the end. `kind`: 0 file, 1 folder, 2 link. `size` is the space it takes on the disk.
-uint64_t bt_dir_next(uint64_t d, uint8_t *out, size_t cap, uint64_t *size, uint32_t *kind) {
+// `twin` is the same number for every name of one file, and 0 if it has only one name.
+uint64_t bt_dir_next(uint64_t d, uint8_t *out, size_t cap, uint64_t *size, uint32_t *kind, uint64_t *twin) {
     struct dirent *e;
     while ((e = readdir((DIR *)(uintptr_t)d))) {
         if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, "..")) continue;
@@ -184,20 +195,24 @@ uint64_t bt_dir_next(uint64_t d, uint8_t *out, size_t cap, uint64_t *size, uint3
         if (n > cap || fstatat(dirfd((DIR *)(uintptr_t)d), e->d_name, &s, AT_SYMLINK_NOFOLLOW) != 0) continue;
         memcpy(out, e->d_name, n);
         *size = (uint64_t)s.st_blocks * 512; *kind = S_ISDIR(s.st_mode) ? 1 : S_ISLNK(s.st_mode) ? 2 : 0;
+        *twin = *kind == 0 && s.st_nlink > 1 ? (uint64_t)s.st_ino ^ ((uint64_t)(uint32_t)s.st_dev << 40) : 0;
         return n;
     }
     return 0;
 }
 
-// The label of one launch agent. `flags`: 1 it starts by itself, 2 its file says switched off.
+// The label of one launch agent. `flags`: 1 it starts at sign in, 2 its file says switched off,
+// 4 it runs on a schedule, 8 it runs when a file or another program changes.
 uint64_t bt_agent(const uint8_t *p, size_t n, uint8_t *out, size_t cap, uint32_t *flags) {
     @autoreleasepool {
         char c[PATH_MAX]; *flags = 0; if (!cpath(p, n, c)) return 0;
         NSDictionary *d = [NSDictionary dictionaryWithContentsOfURL:[NSURL fileURLWithPath:@(c)] error:NULL];
-        id label = d[@"Label"], run = d[@"RunAtLoad"], keep = d[@"KeepAlive"], off = d[@"Disabled"];
+        id label = d[@"Label"], run = d[@"RunAtLoad"], keep = d[@"KeepAlive"], off = d[@"Disabled"], every = d[@"StartInterval"], at = d[@"StartCalendarInterval"];
         if (![label isKindOfClass:NSString.class]) return 0;
-        BOOL starts = ([run isKindOfClass:NSNumber.class] && [run boolValue]) || [keep isKindOfClass:NSDictionary.class] || ([keep isKindOfClass:NSNumber.class] && [keep boolValue]);
-        *flags = (starts ? 1u : 0u) | ([off isKindOfClass:NSNumber.class] && [off boolValue] ? 2u : 0u);
+        // Kept alive only while a file or another program is there: that is waiting for a change, not a start at sign in.
+        BOOL rules = [keep isKindOfClass:NSDictionary.class], waits = rules && (keep[@"PathState"] || keep[@"OtherJobEnabled"]) && !keep[@"SuccessfulExit"] && !keep[@"Crashed"];
+        BOOL starts = ([run isKindOfClass:NSNumber.class] && [run boolValue]) || (rules && !waits) || ([keep isKindOfClass:NSNumber.class] && [keep boolValue]);
+        *flags = (starts ? 1u : 0u) | (every || at ? 4u : 0u) | (waits || d[@"WatchPaths"] || d[@"QueueDirectories"] ? 8u : 0u) | ([off isKindOfClass:NSNumber.class] && [off boolValue] ? 2u : 0u);
         return put(label, out, cap);
     }
 }
