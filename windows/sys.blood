@@ -55,6 +55,7 @@ pub extern service Sys {
     fn next_window(parent: u64, after: u64, class: u64, title: u64) -> u64 = "FindWindowExW"
     fn window_pid(w: u64, mut pid: u32) -> u32 = "GetWindowThreadProcessId"
     fn window_visible(w: u64) -> i32 = "IsWindowVisible"
+    fn window_minimised(w: u64) -> i32 = "IsIconic"
     fn window_near(w: u64, which: u32) -> u64 = "GetWindow"
     fn post(w: u64, msg: u32, a: u64, b: i64) -> i32 = "PostMessageW"
     fn process_times(h: u64, mut created: u64, mut ended: u64, mut kernel: u64, mut user: u64) -> i32 = "GetProcessTimes"
@@ -353,6 +354,13 @@ pub fn closers() -> Vec<(u64, u32)> needs { Sys } {
     out
 }
 
+/// False while this program's own window is minimised.
+pub fn seen() -> bool needs { Sys } {
+    let me = Sys.own_pid()
+    for w in closers() { if w.1 == me && Sys.window_minimised(w.0) != 0 { return false } }
+    true
+}
+
 /// WM_CLOSE, the same message the X button leads to.
 pub fn ask_close(w: u64) -> bool needs { Sys } { Sys.post(w, 0x10, 0, 0) != 0 }
 
@@ -406,7 +414,7 @@ pub fn snapshot() -> Option<Vec<bloodtrail.model.Proc>> needs { Sys } {
 }
 
 /// Open connections to other machines, and whether both tables could be read.
-pub fn connections() -> (Vec<bloodtrail.model.Conn>, bool) needs { Sys } {
+pub fn connections(_ps: Option<Vec<bloodtrail.model.Proc>>) -> (Vec<bloodtrail.model.Conn>, bool) needs { Sys } {
     let t4 = tcp(2)
     let t6 = tcp(23)
     let complete = t4.is_some() && t6.is_some()

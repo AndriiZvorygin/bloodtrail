@@ -141,7 +141,11 @@ test "junk and startup use the same eye" {
     let f = folders(s, s.picked)
     assert f.len() == 2 && f[0] == 1
     update(mut s, .Click(.Back))
-    assert s.page == .Junk
+    assert s.page == .Junk && !s.junk_on
+    go(mut s, .Trail)
+    go(mut s, .Junk)
+    // Opened again, it is measured again.
+    assert s.junk_on
     s.page = .Startup
     s.startup = [bloodtrail.startup.Item { name: "off", from: "", on: .Some(false) }, bloodtrail.startup.Item { name: "on", from: "", on: .Some(true) }]
     let q = at(0.2)
@@ -271,6 +275,7 @@ test "every dialog draws and fits" {
             s.dialog.ask = a
             s.dialog.windows = if k == 2 { .None } else { .Some(k) }
             s.dialog.turn_on = k == 1
+            s.dialog.at_login = k != 2
             for l in words(s.dialog).lines { assert letters(l) <= 60 }
             let w = ui.Scene.open<Msg>(1024, 1280.0, 800.0)
             let sh = ui.FakeShell {}
