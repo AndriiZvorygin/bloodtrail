@@ -1,6 +1,6 @@
 #!/bin/bash
 # Compares BLOOD TRAIL's numbers with Linux's own tools and prints every mismatch.  Usage: bash linux/tools/verify.sh [path to bt]
-cd "$(dirname "$0")/../.."; T=$(mktemp -d); trap 'rm -rf "${T:?}"' EXIT; B=${1:-out/linux/dist/bt}; [ -x "$B" ] || { echo "Build first: bash linux/build.sh release"; exit 1; }
+cd "$(dirname "$0")/../.."; T=$(mktemp -d -p "$HOME"); trap 'rm -rf "${T:?}"' EXIT; B=${1:-out/linux/dist/bt}; [ -x "$B" ] || { echo "Build first: bash linux/build.sh release"; exit 1; }
 "$B" --tsv > "$T/bt" || exit 1
 for d in /proc/[0-9]*; do a=$(awk '/^Anonymous:/{print $2}' "$d/smaps_rollup" 2>/dev/null); [ -n "$a" ] && echo "${d#/proc/} $a"; done > "$T/smaps"
 ss -tnpH state established > "$T/ss"; free -b > "$T/free"; ps -e --no-headers | wc -l > "$T/ps"

@@ -6,16 +6,20 @@ cd "$(dirname "$0")/../.."; D=$(realpath "${1:-out/linux/dist}"); T="$D/try"; H=
 ok() { if [ "$2" = "$3" ]; then echo "  ok   $1"; else echo "  BAD  $1: got '$2', wanted '$3'"; bad=1; fi; }
 alive() { [ -d "/proc/$1" ] && ! grep -q '^State:.Z' "/proc/$1/status" && echo yes || echo no; }
 f() { mkdir -p "$1"; dd if=/dev/zero of="$1/file" bs=1024 count=64 2>/dev/null; }
+# Started the way a desktop does it, on its own. What this script starts itself counts as part of the same app as the script.
+own() { setsid -f "$@" >/dev/null 2>&1; sleep 0.5; pgrep -n -f -- "^$(printf '%s' "$1 $2")"; }
+echo "== inside our own app"
+sleep 300 & i=$!; sleep 0.5; ok "what BLOOD TRAIL runs inside is never stopped" "$("$T" force $i)" 0,0; ok "and goes on" "$(alive $i)" yes; kill $i
 echo "== closing"
-xterm -e sleep 300 & x=$!; cp /usr/bin/sleep "$H/quiet"; "$H/quiet" 300 & q=$!
-cp "$(realpath /usr/bin/python3)" "$H/stubborn"; "$H/stubborn" -c 'import signal,time; signal.signal(signal.SIGTERM, signal.SIG_IGN); time.sleep(300)' & s=$!; sleep 2
-setsid -f true; ok "a window is found" "$("$T" windows $x)" 1; ok "a program without one has none" "$("$T" windows $q)" 0
+x=$(own xterm -e sleep 300); cp /usr/bin/sleep "$H/quiet"; q=$(own "$H/quiet" 300)
+cp "$(realpath /usr/bin/python3)" "$H/stubborn"; s=$(own "$H/stubborn" -c 'import signal,time; signal.signal(signal.SIGTERM, signal.SIG_IGN); time.sleep(300)'); sleep 2; ps -o pid,ppid,args -p "$x,$q,$s"
+ok "a window is found" "$("$T" windows $x)" 1; ok "a program without one has none" "$("$T" windows $q)" 0
 ok "the window is asked" "$("$T" close $x)" 1,0; sleep 1; ok "and closes" "$(alive $x)" no
 ok "a quiet program is stopped" "$("$T" force $q)" 1,0; ok "and is gone" "$(alive $q)" no
 ok "one that ignores the request too" "$("$T" force $s)" 1,0; sleep 0.3; ok "and is gone" "$(alive $s)" no
 echo "== microphone and camera"
 pulseaudio --start --exit-idle-time=-1; pactl load-module module-null-source source_name=mic >/dev/null; pactl load-module module-null-sink sink_name=out >/dev/null; sudo mknod -m 666 /dev/video0 c 1 3
-parecord -d mic /dev/null & m=$!; parecord -d out.monitor /dev/null & o=$!; cp /usr/bin/tail "$H/cammy"; "$H/cammy" -f /dev/video0 & c=$!; "$H/cammy" -f /dev/zero >/dev/null & z=$!; kill $z; sleep 2
+m=$(own parecord -d mic /dev/null); o=$(own parecord -d out.monitor /dev/null); cp /usr/bin/sleep "$H/cammy"; c=$(own bash -c "exec '$H/cammy' 300 3</dev/video0"); c=$(pgrep -f "^$H/cammy"); sleep 2
 pactl list source-outputs | grep -E '^Source|Source:|process.id'
 # Both recorders are one program, so the second is looked at after the first has stopped.
 ok "a microphone in use" "$("$T" devices $m)" "IN USE NOW,unknown"; ok "a camera in use" "$("$T" devices $c)" "unknown,IN USE NOW"
