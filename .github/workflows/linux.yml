@@ -29,23 +29,31 @@ jobs:
       - run: cd out/linux/dist && tar -czf linux.tgz BloodTrail-linux-x86_64.tar.gz bt
       - uses: actions/upload-artifact@v4
         with: { name: linux, path: out/linux/dist/linux.tgz, retention-days: 14 }
-  try:
+  numbers:
     needs: build
     runs-on: ubuntu-24.04
-    timeout-minutes: 12
+    timeout-minutes: 6
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with: { name: linux, path: dist }
-      - run: sudo apt-get update -q && sudo apt-get install -yq xvfb openbox weston xdotool imagemagick mesa-vulkan-drivers vulkan-tools fonts-dejavu-core
-      - name: Libraries
-        run: cd dist && tar -xzf linux.tgz && tar -xzf BloodTrail-linux-x86_64.tar.gz && ls /usr/local/lib | grep -i wgpu; ldd BloodTrail/BloodTrail
+      - name: Libraries before anything is installed
+        run: cd dist && tar -xzf linux.tgz && tar -xzf BloodTrail-linux-x86_64.tar.gz; if ls /usr/local/lib | grep -i wgpu; then exit 1; fi; ldd BloodTrail/BloodTrail
       - name: Report
         run: dist/bt
       - name: Compare with Linux
         run: |
-          python3 -c "import socket,time; s=[socket.create_connection(('github.com',443)) for _ in range(3)]; time.sleep(40)" & sleep 3
+          python3 -c "import socket,time; s=[socket.create_connection(('github.com',443)) for _ in range(3)]; time.sleep(25)" & sleep 2
           bash linux/tools/verify.sh dist/bt; bash linux/tools/verify.sh dist/bt
+  window:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/download-artifact@v4
+        with: { name: linux, path: dist }
+      - run: cd dist && tar -xzf linux.tgz && tar -xzf BloodTrail-linux-x86_64.tar.gz
+      - run: sudo apt-get update -q && sudo apt-get install -yq --no-install-recommends xvfb openbox weston xdotool imagemagick mesa-vulkan-drivers vulkan-tools fonts-dejavu-core
       - name: Window
         run: |
           export DISPLAY=:99; Xvfb :99 -screen 0 1400x900x24 >/dev/null 2>&1 & sleep 2; export DISPLAY=:99
